@@ -4,8 +4,9 @@
 > multi-tenant SOC: **OAuth consent to application**, **password spray** and **impossible
 > travel**. It is built to work when every tenant ingests different data.
 
-**Status:** ✅ Phases 1–2: all three detections run end-to-end locally on the Kusto emulator.
-🚧 Phase 3 (Sentinel packaging) is next.
+**Status:** ✅ Phases 1–3 built: three detections run end-to-end locally on the Kusto emulator, and
+the Sentinel packaging (analytic rules, playbook, scoring Function, Bicep) is complete and
+statically tested. 🚧 Not yet deployed: that's the live-trial week ([runbook](docs/deploy.md)).
 
 **Headline (synthetic, 3 tenants):**
 
@@ -18,7 +19,7 @@
 The same malicious OAuth app scores Contain in all three tenants, at 100% / 73% / 67% confidence,
 depending on what each tenant ingests.
 
-<!-- TODO Phase 3: 2-minute demo GIF/video link here -->
+<!-- TODO live trial: 2-minute demo video link here -->
 
 ## The problem
 
@@ -52,7 +53,7 @@ See [docs/architecture.md](docs/architecture.md) for the diagram and the multi-t
 
 ## ATT&CK coverage
 
-See [docs/attack-mapping.md](docs/attack-mapping.md).
+See [docs/attack-mapping.md](docs/attack-mapping.md) and the generated [ATT&CK Navigator layer](docs/attack-navigator-layer.json).
 
 ## Run it locally
 
@@ -65,15 +66,24 @@ python -m itk.triage oauth --decision contain         # + evidence snapshot and 
 python -m itk.triage spray                            # password spray (recommend-only cards)
 python -m itk.triage travel                           # impossible travel (recommend-only cards)
 python -m itk.metrics                                 # naive vs tuned against ground truth
-python -m unittest discover -s tests -t .              # 24 tests; 4 need the emulator
+python -m unittest discover -s tests -t .              # 42 tests; 6 need the emulator
 ```
 
 ## Deploy to Microsoft Sentinel
 
-<!-- TODO Phase 3 -->
-`infra/main.bicep` deploys a workspace with Sentinel, Key Vault, the tenant-config watchlist
-and the OAuth triage playbook. See [docs/architecture.md](docs/architecture.md#multi-tenant-design)
-for the Graph permissions each customer tenant must consent to.
+`infra/main.bicep` deploys the lab end-to-end:
+- the workspace and Sentinel;
+- the three tuned **analytic rules**, generated from the YAML by `tools/build_sentinel.py`;
+- the three **watchlists**;
+- the scoring **Function** (`/plan`, `/score`, packaged by `tools/build_function.py`);
+- one **playbook** instance per detection, from a single workflow definition;
+- **automation rules** routing each rule's incidents to its playbook;
+- a versioned **evidence** container;
+- least-privilege role assignments.
+
+Step-by-step instructions, costs and the honest "still to verify" list are in
+[docs/deploy.md](docs/deploy.md). The Graph permissions each customer tenant must consent to are
+in [docs/architecture.md](docs/architecture.md#multi-tenant-design).
 
 ## Repo map
 
@@ -81,12 +91,14 @@ for the Graph permissions each customer tenant must consent to.
 detections/   Sentinel analytic rules (YAML), naive and tuned. The query in the YAML is the single source of truth.
 enrichment/   Parameterised KQL used by both the local runner and the Logic App
 scoring/      Risk/confidence models (YAML): weights, data requirements, verdict bands
-itk/          Python: Kusto client, loader, capability probe, scoring, card, containment, CLI
+itk/          Python: api (plan/score), detections registry, scoring, cards, containment, Kusto client, CLI
+functions/    Azure Function: HTTP binding + handlers over itk.api (custom-detail normalisation)
+tools/        build_sentinel.py (rules/watchlists/ATT&CK layer), build_function.py (zip package)
 synthetic/    Generator for Sentinel-schema logs from 3 fictional tenants, with ground truth
 watchlists/   Example watchlists (tenant config, approved apps, network classification)
-playbooks/    Logic App (ARM) definitions
-infra/        Bicep
-docs/         Decision record, architecture, ATT&CK mapping, metrics, demo script
+playbooks/    ITK-Triage Logic App definition (one, deployed per detection)
+infra/        Bicep + generated/analytic_rules.json
+docs/         Decision record, architecture, deploy runbook, ATT&CK mapping + layer, metrics, demo script
 ```
 
 ## Disclaimer
