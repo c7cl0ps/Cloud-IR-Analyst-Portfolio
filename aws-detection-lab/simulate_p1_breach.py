@@ -13,6 +13,8 @@ import sys
 import boto3
 from botocore.exceptions import ClientError
 
+from localstack_compat import cloudtrail_unavailable
+
 LOCALSTACK_ENDPOINT = "http://localhost:4566"
 REGION = "us-east-1"
 ACCOUNT_ID = "000000000000"
@@ -68,7 +70,14 @@ def scenario_b_persistence():
 
 def scenario_c_audit_evasion():
     log.warning("[SCENARIO C] Defense evasion — stop CloudTrail (T1562.008)")
-    client("cloudtrail").stop_logging(Name=TRAIL_NAME)
+    try:
+        client("cloudtrail").stop_logging(Name=TRAIL_NAME)
+    except ClientError as e:
+        if not cloudtrail_unavailable(e):
+            raise
+        log.warning("CloudTrail API unavailable in LocalStack Community — StopLogging not executed. "
+                    "The SIEM still sees this step: ingest_cloudtrail.py supplies the StopLogging event.")
+        return
     log.warning("CloudTrail %s STOPPED — audit visibility blinded", TRAIL_NAME)
 
 

@@ -15,6 +15,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from localstack_compat import cloudtrail_unavailable
+
 LOCALSTACK_ENDPOINT = "http://localhost:4566"
 REGION = "us-east-1"
 ACCOUNT_ID = "000000000000"  # LocalStack default account
@@ -218,10 +220,9 @@ def provision_cloudtrail():
         log.info("CloudTrail %s logging all management events", TRAIL_NAME)
     except ClientError as e:
         code = e.response["Error"]["Code"]
-        msg = e.response["Error"].get("Message", "")
         if code == "TrailAlreadyExistsException":
             log.info("Trail %s already exists", TRAIL_NAME)
-        elif code in ("InternalFailure", "NotImplemented") or "not yet implemented" in msg or "pro feature" in msg:
+        elif cloudtrail_unavailable(e):
             log.warning(
                 "CloudTrail API unavailable in LocalStack Community — skipping trail "
                 "provisioning (synthetic events are supplied by ingest_cloudtrail.py)."

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 import boto3
 from botocore.exceptions import ClientError
 
+from localstack_compat import cloudtrail_unavailable
+
 LOCALSTACK_ENDPOINT = "http://localhost:4566"
 REGION = "us-east-1"
 TRAIL_NAME = "bank-apac-cloudtrail"
@@ -85,7 +87,16 @@ def hunt_and_contain_rogue_users():
 
 def audit_and_restore_cloudtrail():
     ct = client("cloudtrail")
-    status = ct.get_trail_status(Name=TRAIL_NAME)
+    try:
+        status = ct.get_trail_status(Name=TRAIL_NAME)
+    except ClientError as e:
+        if not cloudtrail_unavailable(e):
+            raise
+        # A control we couldn't check is NOT a healthy control: never report "healthy" here.
+        log.warning("Cannot verify CloudTrail %s: API unavailable in LocalStack Community", TRAIL_NAME)
+        emit_alert("MEDIUM", "AUDIT_VISIBILITY",
+                   f"Could not verify logging on {TRAIL_NAME} (CloudTrail API unavailable); manual check required")
+        return
     if not status.get("IsLogging", False):
         log.warning("CloudTrail %s is NOT logging — audit evasion suspected", TRAIL_NAME)
         ct.start_logging(Name=TRAIL_NAME)
