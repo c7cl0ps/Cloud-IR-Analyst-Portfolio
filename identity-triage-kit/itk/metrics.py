@@ -18,12 +18,15 @@ from .triage import tenant_config
 
 DETECTIONS = {
     "oauth_consent": ("detections/oauth_consent/naive.yaml", "detections/oauth_consent/tuned.yaml"),
-    # Phase 2: "password_spray": (...), "impossible_travel": (...)
+    "password_spray": ("detections/password_spray/naive.yaml", "detections/password_spray/tuned.yaml"),
+    "impossible_travel": ("detections/impossible_travel/naive.yaml", "detections/impossible_travel/tuned.yaml"),
 }
 
 # ASSUMPTIONS, not measurements. Replace with your own timed dry-runs (portal-only vs with the
 # playbook's card) during the live trial, and say so when you quote them.
-MINUTES_PER_ALERT = {"oauth_consent": {"manual": 20, "with_playbook": 5}}
+MINUTES_PER_ALERT = {"oauth_consent": {"manual": 20, "with_playbook": 5},
+                     "password_spray": {"manual": 25, "with_playbook": 8},
+                     "impossible_travel": {"manual": 15, "with_playbook": 5}}
 
 
 def _matches(alert: dict, scenario: dict) -> bool:

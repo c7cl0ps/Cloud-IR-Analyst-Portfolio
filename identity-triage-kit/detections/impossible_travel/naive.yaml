@@ -1,0 +1,36 @@
+# BASELINE ONLY: consecutive successful sign-ins implying >500 km/h. Kept to measure the tuned rule.
+id: 7c0f3e5a-1d2b-4c8e-9f10-000000000021
+name: "[ITK] Impossible travel (naive speed check)"
+description: Two consecutive successful sign-ins for a user more than 100 km apart at over 500 km/h.
+severity: Medium
+status: Available
+kind: Scheduled
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes: [SigninLogs]
+queryFrequency: 1h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics: [InitialAccess]
+relevantTechniques: [T1078.004]
+query: |
+  let lookback = 1d;
+  SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | where ResultType == "0"
+  | extend Lat = toreal(LocationDetails.geoCoordinates.latitude), Lon = toreal(LocationDetails.geoCoordinates.longitude)
+  | sort by UserPrincipalName asc, TimeGenerated asc
+  | extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevLat = prev(Lat), PrevLon = prev(Lon)
+  | where UserPrincipalName == PrevUser
+  | extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0,
+           Hours = max_of(datetime_diff('second', TimeGenerated, PrevTime) / 3600.0, 1.0 / 60)
+  | extend Kmh = round(Km / Hours)
+  | where Km > 100 and Kmh > 500
+  | project TimeGenerated, UserPrincipalName, IPAddress, Km = round(Km), Kmh
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+version: 1.0.0

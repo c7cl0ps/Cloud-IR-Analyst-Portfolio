@@ -1,0 +1,10 @@
+// What did the account do in the 4h after the suspicious sign-in? An MFA method registered from
+// the same IP straight after an AiTM sign-in is close to a confession.
+// requires: AuditLogs
+// params: p_Upn:string, p_Time:datetime, p_Ip:string
+AuditLogs
+| where TimeGenerated between (p_Time .. (p_Time + 4h))
+| where tostring(InitiatedBy.user.userPrincipalName) =~ p_Upn
+| summarize MfaRegistrations = countif(OperationName == "User registered security info"),
+            FromSameIp = countif(tostring(InitiatedBy.user.ipAddress) == p_Ip),
+            Operations = make_set(OperationName, 20)

@@ -12,7 +12,7 @@ from itk.cards import oauth_card
 from itk.contain import contain_oauth
 from itk.graph_mock import MockGraph
 from itk.runner import Rule, load_enrichments
-from itk.scoring import score
+from itk.scoring import recommendations, score
 from synthetic.generate import APPS, OUT, generate
 
 NOW = "2026-11-28T00:00:00Z"
@@ -81,6 +81,41 @@ class Scoring(unittest.TestCase):
         self.assertFalse(score("oauth_consent", facts("docviewer", CAMPAIGN), ALL).auto_contain_eligible)
         self.assertTrue(score("oauth_consent", facts("docviewer", CAMPAIGN), ALL,
                               allow_auto_contain=True).auto_contain_eligible)
+
+
+class SprayAndTravel(unittest.TestCase):
+    SIGNIN = {"SigninLogs", "AuditLogs"}
+
+    def test_spray_without_accepted_password_is_review_not_contain(self):
+        a = {"DistinctUsersFailed": 30, "NetworkType": "hosting", "DistinctIps": 1, "PasswordAcceptedUsers": []}
+        r = score("password_spray", {"alert": a, "kql": {}}, self.SIGNIN)
+        self.assertEqual(r.verdict, "review")
+
+    def test_spray_with_legacy_success_is_contain_and_says_block_legacy(self):
+        a = {"DistinctUsersFailed": 21, "NetworkType": "hosting", "DistinctIps": 6,
+             "PasswordAcceptedUsers": ["u@x"], "LegacyAuthSuccesses": 1, "SourceKey": "AS1", "FirstSeen": "t"}
+        r = score("password_spray", {"alert": a, "kql": {}}, self.SIGNIN)
+        self.assertEqual(r.verdict, "contain_recommended")
+        self.assertTrue(any("legacy" in x.lower() for x in recommendations("password_spray", r, a)))
+
+    def test_session_replay_alone_outweighs_a_clean_network(self):
+        a = {"SessionReplay": True, "NetworkType": "isp", "UserPrincipalName": "u@x"}
+        r = score("impossible_travel", {"alert": a, "kql": {}}, self.SIGNIN)
+        self.assertGreaterEqual(r.risk, 55)
+        self.assertIn("session_replay", [s["signal"] for s in r.fired])
+
+    def test_no_p2_means_risk_signal_unavailable_not_clean(self):
+        r = score("impossible_travel", {"alert": {"RiskLevelDuringSignIn": "hidden"}, "kql": {}}, self.SIGNIN)
+        self.assertIn("risky_signin", [u["signal"] for u in r.unavailable])
+        self.assertLess(r.confidence, 1.0)
+
+    def test_dynamic_and_int_params_render_as_kql_literals(self):
+        e = next(x for x in load_enrichments("password_spray") if x.name == "candidate_persistence")
+        q = e.render({"p_Candidates": ["a@x", "b@x"], "p_FirstSeen": "2026-11-28T00:00:00Z"})
+        self.assertIn('let p_Candidates = dynamic(["a@x", "b@x"]);', q)
+        e = next(x for x in load_enrichments("impossible_travel") if x.name == "user_history")
+        q = e.render({"p_Upn": "u", "p_Time": "2026-11-28T00:00:00Z", "p_Country": "SG", "p_Asn": 64602})
+        self.assertIn("let p_Asn = 64602;", q)
 
 
 class Containment(unittest.TestCase):

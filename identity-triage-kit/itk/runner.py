@@ -22,8 +22,18 @@ from .kusto import Kusto
 CAPABILITY_PROBE = "Usage | where TimeGenerated > ago(7d) | distinct DataType"
 
 
+RISK_PROBE = ("SigninLogs | where TimeGenerated > ago(7d) "
+              "| summarize Populated = countif(RiskLevelDuringSignIn != 'hidden')")
+
+
 def capabilities(k: Kusto, db: str) -> set[str]:
-    return {r["DataType"] for r in k.query(db, CAPABILITY_PROBE)}
+    """Tables present, plus feature capabilities that a table being present doesn't prove.
+    Example: SigninLogs exists in every tenant with P1+, but risk fields are only populated
+    with Entra ID P2. Without this check you'd score "not risky" when the truth is "unknown"."""
+    caps = {r["DataType"] for r in k.query(db, CAPABILITY_PROBE)}
+    if "SigninLogs" in caps and k.query(db, RISK_PROBE)[0]["Populated"] > 0:
+        caps.add("IdentityProtection")
+    return caps
 
 
 # --- rules --------------------------------------------------------------------------------
@@ -81,8 +91,14 @@ class Enrichment:
         lets = []
         for pname, ptype in self.params:
             v = values[pname]
-            lit = f"datetime({v.isoformat() if isinstance(v, datetime) else v})" if ptype == "datetime" \
-                else json.dumps(str(v))  # JSON string escaping is valid KQL string escaping
+            if ptype == "datetime":
+                lit = f"datetime({v.isoformat() if isinstance(v, datetime) else v})"
+            elif ptype == "dynamic":
+                lit = f"dynamic({json.dumps(v)})"
+            elif ptype in ("int", "long", "real"):
+                lit = str(int(v) if ptype != "real" else float(v))
+            else:
+                lit = json.dumps(str(v))  # JSON string escaping is valid KQL string escaping
             lets.append(f"let {pname} = {lit};")
         body = self.body
         if "__ALL_TENANTS_" in body:

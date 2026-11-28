@@ -1,0 +1,13 @@
+// Has this user signed in from this country / ASN before? "New for this user" is a better
+// signal than "foreign", because plenty of users travel or live near borders.
+// requires: SigninLogs
+// params: p_Upn:string, p_Time:datetime, p_Country:string, p_Asn:int
+SigninLogs
+| where TimeGenerated between ((p_Time - 30d) .. (p_Time - 1h))
+| where UserPrincipalName =~ p_Upn and ResultType == "0"
+| summarize PriorSignIns = count(),
+            PriorCountries = make_set(tostring(LocationDetails.countryOrRegion), 20),
+            PriorAsns = make_set(AutonomousSystemNumber, 20),
+            PriorDevices = dcount(tostring(DeviceDetail.deviceId))
+| extend CountrySeenBefore = set_has_element(PriorCountries, p_Country),
+         AsnSeenBefore = set_has_element(PriorAsns, p_Asn)

@@ -59,3 +59,38 @@ def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, s
              "data": {"decision": "escalate", "incident": incident_ref}},
         ],
     }
+
+
+def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]], score: dict,
+                   recs: list[str], incident_ref: str) -> dict:
+    """Card for recommend-only detections (spray, travel): the analyst runs the response steps,
+    or approves them for an L2/IR playbook. Same layout as the OAuth card, so analysts learn one shape."""
+    blind = sorted({m for u in score["unavailable"] for m in u["missing"]}) or ["none"]
+    why = [{"type": "TextBlock", "wrap": True, "spacing": "None", "text": f"{s['weight']:+d}  {s['why']}"}
+           for s in score["fired"]]
+    steps = [{"type": "TextBlock", "wrap": True, "spacing": "None", "text": f"{i}. {r}"}
+             for i, r in enumerate(recs, 1)] or [{"type": "TextBlock", "text": "No action suggested.", "wrap": True}]
+    return {
+        "type": "AdaptiveCard", "version": "1.4",
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "body": [
+            {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": title},
+            {"type": "TextBlock", "wrap": True, "spacing": "None", "isSubtle": True,
+             "text": f"{tenant_display} · {incident_ref}"},
+            {"type": "FactSet", "facts": [
+                {"title": "Risk", "value": str(score["risk"])},
+                {"title": "Confidence", "value": f"{int(score['confidence'] * 100)}%"},
+                {"title": "Verdict", "value": VERDICT_LABEL.get(score["verdict"], score["verdict"])},
+                *({"title": k, "value": v} for k, v in facts),
+                {"title": "Couldn't see", "value": ", ".join(blind)},
+            ]},
+            {"type": "TextBlock", "text": "Why", "weight": "Bolder", "spacing": "Medium"}, *why,
+            {"type": "TextBlock", "text": "Recommended response", "weight": "Bolder", "spacing": "Medium"}, *steps,
+        ],
+        "actions": [
+            {"type": "Action.Submit", "title": "Approve response", "style": "positive",
+             "data": {"decision": "approve", "incident": incident_ref}},
+            {"type": "Action.Submit", "title": "Benign: close", "data": {"decision": "benign", "incident": incident_ref}},
+            {"type": "Action.Submit", "title": "Escalate to IR", "data": {"decision": "escalate", "incident": incident_ref}},
+        ],
+    }

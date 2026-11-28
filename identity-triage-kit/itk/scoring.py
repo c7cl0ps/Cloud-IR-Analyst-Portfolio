@@ -104,7 +104,53 @@ OAUTH_SIGNALS = {
                                            or (f["kql"].get("user_signin_context", {}).get("HostingAsnSignIns") or 0) > 0),
 }
 
-REGISTRY = {"oauth_consent": OAUTH_SIGNALS}
+# --- Password spray -----------------------------------------------------------------------
+
+def _a(f, key, default=None):
+    return f["alert"].get(key, default)
+
+
+SPRAY_SIGNALS = {
+    "spray_pattern": lambda f, m: True,  # the tuned rule only returns spray-shaped sources
+    "many_targets": lambda f, m: (_a(f, "DistinctUsersFailed", 0) or 0) >= m["thresholds"]["many_targets"],
+    "hosting_source": lambda f, m: _a(f, "NetworkType") == "hosting",
+    "distributed_sources": lambda f, m: (_a(f, "DistinctIps", 0) or 0) >= m["thresholds"]["distributed_ips"],
+    "password_accepted": lambda f, m: len(_a(f, "PasswordAcceptedUsers") or []) > 0,
+    "legacy_auth_success": lambda f, m: (_a(f, "LegacyAuthSuccesses", 0) or 0) > 0,
+    "candidate_mfa_registered": lambda f, m: (f["kql"].get("candidate_persistence", {}).get("MfaRegistrations") or 0) > 0,
+}
+
+# --- Impossible travel --------------------------------------------------------------------
+
+TRAVEL_SIGNALS = {
+    "impossible_speed": lambda f, m: True,  # the tuned rule only returns > 900 km/h pairs
+    "session_replay": lambda f, m: bool(_a(f, "SessionReplay")),
+    "hosting_asn": lambda f, m: _a(f, "NetworkType") == "hosting",
+    "unmanaged_device": lambda f, m: bool(_a(f, "UnmanagedDevice")),
+    "legacy_auth": lambda f, m: bool(_a(f, "LegacyAuth")),
+    "new_country": lambda f, m: (f["kql"].get("user_history", {}).get("PriorSignIns") or 0) > 0
+                                and not f["kql"]["user_history"].get("CountrySeenBefore"),
+    "mfa_registered_after": lambda f, m: (f["kql"].get("post_login_persistence", {}).get("MfaRegistrations") or 0) > 0,
+    "risky_signin": lambda f, m: _a(f, "RiskLevelDuringSignIn") in ("medium", "high"),
+}
+
+REGISTRY = {"oauth_consent": OAUTH_SIGNALS, "password_spray": SPRAY_SIGNALS, "impossible_travel": TRAVEL_SIGNALS}
+
+
+def recommendations(model_name: str, result: "ScoreResult", alert: dict) -> list[str]:
+    """Turn fired signals into concrete response steps for the card (recommend-only models)."""
+    model = load_model(model_name)
+    templates = model.get("recommendations", {})
+    fmt = {k: (", ".join(map(str, v)) if isinstance(v, list) else v) for k, v in alert.items()}
+    chosen = [model.get("recommendations_by_verdict", {}).get(result.verdict)]
+    chosen += [templates.get(s["signal"]) for s in result.fired]
+    out = []
+    for t in filter(None, chosen):
+        try:
+            out.append(t.format(**fmt))
+        except KeyError:
+            out.append(t)
+    return out
 
 
 def score(model_name: str, facts: dict, available: set[str], allow_auto_contain: bool = False) -> ScoreResult:

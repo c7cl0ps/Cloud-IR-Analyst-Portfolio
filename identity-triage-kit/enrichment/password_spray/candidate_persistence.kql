@@ -1,0 +1,12 @@
+// Did any account whose password was accepted go on to do persistence-type things?
+// Attackers who win a spray usually register their own MFA method next, so it survives a
+// password reset.
+// requires: AuditLogs
+// params: p_Candidates:dynamic, p_FirstSeen:datetime
+AuditLogs
+| where TimeGenerated >= p_FirstSeen
+| extend Actor = tostring(InitiatedBy.user.userPrincipalName)
+| where Actor in~ (p_Candidates)
+| summarize MfaRegistrations = countif(OperationName == "User registered security info"),
+            CandidateOperations = make_set(OperationName, 20),
+            CandidatesWithActivity = make_set(Actor, 20)

@@ -37,7 +37,7 @@ PLACES = {  # code: (city, country, lat, lon)
 # ASN -> network type. Written out as the NetworkClassification watchlist. In production you'd
 # fill this from a commercial or open ASN-classification feed.
 ASN_TYPES = {64510: "isp", 64511: "isp", 64520: "isp", 64530: "mobile",
-             64600: "hosting", 64601: "hosting", 64602: "hosting", 64700: "corporate-vpn"}
+             64600: "hosting", 64601: "hosting", 64602: "hosting", 64603: "hosting", 64700: "corporate-vpn"}
 
 VPN_IP, VPN_ASN = "192.0.2.50", 64700            # tenant A's VPN egresses in Sydney
 MOBILE_PREFIX, MOBILE_ASN = "2001:db8:5::", 64530  # AU carrier, geolocates to Perth
@@ -256,7 +256,8 @@ class World:
                         client="Mobile Apps and Desktop clients", ua="python-requests/2.31",
                         auth_req="singleFactorAuthentication")
         self.label("spray-a", "password_spray", ta, "malicious",
-                   [{"IPAddress": "198.51.100.23"}], "Single-IP spray; u017 password valid (50076)")
+                   [{"IPAddress": "198.51.100.23"}, {"AutonomousSystemNumber": 64600}],
+                   "Single-IP spray; u017 password valid (50076)")
         # MALICIOUS (B): low-and-slow over IMAP from 6 IPs in one hosting ASN, under any per-IP
         # threshold. One legacy-auth success means no MFA was ever asked.
         ips = [f"198.51.100.{130 + k}" for k in range(6)]
@@ -291,7 +292,7 @@ class World:
         upn = self.upn(ta, 8)
         sess = did("aitm", upn)
         self.signin(ta, upn, 180, self.home_ip(ta, 8), ta["asn"], ta["home"], device=self.device(ta, upn), session=sess)
-        self.signin(ta, upn, 170, "198.51.100.77", 64600, "IAD", session=sess, risk="medium",
+        self.signin(ta, upn, 170, "198.51.100.77", 64603, "IAD", session=sess, risk="medium",
                     ua="Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0")
         self.emit(ta, "AuditLogs", dict(
             TimeGenerated=self.ts(160), OperationName="User registered security info",
@@ -309,7 +310,14 @@ class World:
         # BENIGN (A): real trip AKL->SYD (~2,160 km in 4 h = 540 km/h; naive 500 km/h threshold trips).
         upn = self.upn(ta, 30)
         self.signin(ta, upn, 1800, self.home_ip(ta, 30), ta["asn"], ta["home"], device=self.device(ta, upn))
-        self.signin(ta, upn, 1560, "192.0.2.180", 64520, "SYD", device=self.device(ta, upn))
+        # The traveller really is in Sydney now: drop their baseline Auckland sign-ins after
+        # departure, otherwise the data would show them teleporting home and back.
+        cutoff = self.ts(1800)
+        self.rows[ta["key"]]["SigninLogs"] = [r for r in self.rows[ta["key"]]["SigninLogs"]
+                                              if not (r["UserPrincipalName"] == upn and r["TimeGenerated"] > cutoff
+                                                      and r["AutonomousSystemNumber"] == ta["asn"])]  # home/office only
+        for m in (1560, 1100, 700, 200):
+            self.signin(ta, upn, m, "192.0.2.180", 64520, "SYD", device=self.device(ta, upn))
         self.label("realtravel-a", "impossible_travel", ta, "benign", [{"UserPrincipalName": upn}], "Actual flight")
         # BENIGN (B): mobile carrier IP geolocated to Perth while the user is in Sydney.
         upn = self.upn(tb, 5)
@@ -323,6 +331,10 @@ class World:
         self.signin(tb, upn, 230, "198.51.100.200", 64602, "SIN", ua="Mozilla/5.0 (Macintosh) Safari/605")
         self.label("foreign-b", "impossible_travel", tb, "malicious", [{"UserPrincipalName": upn}],
                    "New country, new device, hosting ASN")
+        # The spray victim in tenant B (u015, IMAP success from Singapore) also looks like
+        # impossible travel. Real attacks surface in more than one rule, so label it.
+        self.label("spraysuccess-b", "impossible_travel", tb, "malicious",
+                   [{"UserPrincipalName": self.upn(tb, 15)}], "Legacy-auth login after spray (same attack as spray-b)")
 
     # -- watchlists, usage, output --------------------------------------------------------
     def watchlists(self, tenants):

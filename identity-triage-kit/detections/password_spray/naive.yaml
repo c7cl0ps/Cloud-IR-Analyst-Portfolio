@@ -1,0 +1,29 @@
+# BASELINE ONLY: "10+ bad passwords from one IP in an hour". Kept to measure the tuned rule.
+id: 7c0f3e5a-1d2b-4c8e-9f10-000000000011
+name: "[ITK] Password spray (naive per-IP failure count)"
+description: Ten or more invalid-password failures from one IP within an hour.
+severity: Medium
+status: Available
+kind: Scheduled
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes: [SigninLogs]
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics: [CredentialAccess]
+relevantTechniques: [T1110.003]
+query: |
+  let lookback = 1h;
+  SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | where ResultType == "50126"
+  | summarize Failures = count(), Users = dcount(UserPrincipalName) by IPAddress, bin(TimeGenerated, 1h)
+  | where Failures >= 10
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

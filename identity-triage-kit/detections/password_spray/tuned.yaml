@@ -1,0 +1,82 @@
+# Tuned rule. Three changes from the naive version, each fixing a real failure mode:
+#  1. Count DISTINCT USERS, not failures. One account failing 40 times is a stale credential,
+#     not a spray.
+#  2. Cluster hosting-provider sources by ASN. Attackers rotate IPs inside one provider to stay
+#     under per-IP thresholds (the low-and-slow miss).
+#  3. Drop trusted named locations where most sign-ins succeed (office NAT on a Monday morning).
+# It also reports which accounts had their PASSWORD ACCEPTED from the spraying source:
+# result 0, or 50074/50076 ("MFA required", which Entra only says after the password is right).
+id: 7c0f3e5a-1d2b-4c8e-9f10-000000000012
+name: "[ITK] Password spray: distinct users per source / ASN cluster"
+description: |
+  Ten or more distinct users failing with bad-password codes from one source over 24h, where a
+  source is an IP, or an entire ASN for hosting providers. Trusted named locations with a
+  healthy success ratio are excluded. Lists accounts whose password was accepted.
+severity: Medium
+status: Available
+kind: Scheduled
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes: [SigninLogs]
+queryFrequency: 1h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics: [CredentialAccess, InitialAccess]
+relevantTechniques: [T1110.003, T1078.004]
+query: |
+  let lookback = 1d;
+  let MinUsers = 10;
+  let FailureCodes = dynamic(["50126", "50053", "50055", "50056"]);
+  let PasswordOkCodes = dynamic(["0", "50074", "50076", "50079", "50072"]);
+  let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange ActiveSync",
+                               "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
+  let Nets = _GetWatchlist('NetworkClassification')
+      | project Asn = toint(SearchKey), NetworkType = tostring(WatchlistItem.NetworkType);
+  SigninLogs
+  | where TimeGenerated > ago(lookback)
+  | lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
+  | extend OnTrustedNetwork = tostring(NetworkLocationDetails) has "namedNetwork"
+  | extend SourceKey = iff(NetworkType == "hosting", strcat("AS", AutonomousSystemNumber), IPAddress)
+  | summarize
+      FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+      DistinctUsersFailed = dcountif(UserPrincipalName, ResultType in (FailureCodes)),
+      Failures = countif(ResultType in (FailureCodes)),
+      Successes = countif(ResultType == "0"),
+      Lockouts = countif(ResultType == "50053"),
+      PasswordAcceptedUsers = make_set_if(UserPrincipalName, ResultType in (PasswordOkCodes), 50),
+      LegacyAuthSuccesses = countif(ResultType == "0" and ClientAppUsed in (LegacyClients)),
+      SourceIps = make_set(IPAddress, 50), DistinctIps = dcount(IPAddress),
+      UserAgents = make_set(UserAgent, 10), ClientApps = make_set(ClientAppUsed, 10),
+      OnTrustedNetwork = max(toint(OnTrustedNetwork)),
+      AutonomousSystemNumber = take_any(AutonomousSystemNumber), NetworkType = take_any(NetworkType)
+      by SourceKey
+  | where DistinctUsersFailed >= MinUsers
+  | extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
+  | where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
+  // On a trusted network, accounts that sign in normally aren't "compromised by spray".
+  | extend PasswordAcceptedUsers = iff(OnTrustedNetwork == 1, dynamic([]), PasswordAcceptedUsers)
+  | extend IPAddress = tostring(SourceIps[0])
+  | project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
+            NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,
+            LegacyAuthSuccesses, UserAgents, ClientApps
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  SourceKey: SourceKey
+  DistinctUsers: DistinctUsersFailed
+  PasswordAccepted: PasswordAcceptedUsers
+alertDetailsOverride:
+  alertDisplayNameFormat: "Password spray from {{SourceKey}}: {{DistinctUsersFailed}} users"
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: Selected
+    groupByCustomDetails: [SourceKey]
+version: 1.0.0

@@ -1,0 +1,32 @@
+# Risk/confidence model for impossible travel.
+# `IdentityProtection` isn't a table: it's a capability that only exists when SigninLogs risk
+# fields are populated (Entra ID P2). itk.runner.capabilities() detects it from the data.
+signals:
+  impossible_speed:    {weight: 20, requires: [SigninLogs], why: "Consecutive sign-ins imply > 900 km/h"}
+  session_replay:      {weight: 35, requires: [SigninLogs], why: "Same SessionId from two locations: token/cookie replay (AiTM)"}
+  hosting_asn:         {weight: 20, requires: [SigninLogs], why: "Sign-in from a hosting provider ASN"}
+  unmanaged_device:    {weight: 10, requires: [SigninLogs], why: "No device ID: unmanaged / unknown device"}
+  legacy_auth:         {weight: 20, requires: [SigninLogs], why: "Legacy-auth client: no MFA possible"}
+  new_country:         {weight: 10, requires: [SigninLogs], why: "Country never seen for this user in 30 days"}
+  mfa_registered_after: {weight: 25, requires: [AuditLogs], why: "MFA method registered within 4h of the sign-in"}
+  risky_signin:        {weight: 10, requires: [IdentityProtection], why: "Entra ID Protection rated the sign-in medium/high"}
+
+verdicts:
+  - {name: contain_recommended,   min_risk: 70}
+  - {name: review,                min_risk: 40}
+  - {name: likely_benign,         min_risk: 0, min_confidence: 0.6}
+  - {name: review_low_visibility, min_risk: 0}
+
+auto_contain: {min_risk: 101, min_confidence: 1.1}
+
+recommendations:
+  session_replay: "Revoke sessions for {UserPrincipalName}. A password reset alone does NOT kill a stolen session"
+  mfa_registered_after: "Remove the newly registered MFA method, then reset the password"
+  hosting_asn: "Block {IPAddress} / ASN {AutonomousSystemNumber} via Conditional Access"
+  legacy_auth: "Block legacy authentication; reset the password for {UserPrincipalName}"
+
+# Added once, based on the verdict rather than on any one signal.
+recommendations_by_verdict:
+  contain_recommended: "Revoke sessions and reset the password for {UserPrincipalName} now; confirm with the user afterwards"
+  review: "Contact {UserPrincipalName} out-of-band (phone / Teams to a known number) to confirm whether they're travelling"
+  review_low_visibility: "Contact {UserPrincipalName} out-of-band; note that the tenant's logging limits what we could check"
