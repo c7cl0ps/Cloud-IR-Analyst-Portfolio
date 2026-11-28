@@ -1,6 +1,7 @@
 [
   {
     "id": "7c0f3e5a-1d2b-4c8e-9f10-000000000022",
+    "detection": "impossible_travel",
     "kind": "Scheduled",
     "properties": {
       "displayName": "[ITK] Impossible travel: context-validated, with session-replay override",
@@ -84,6 +85,7 @@
   },
   {
     "id": "7c0f3e5a-1d2b-4c8e-9f10-000000000002",
+    "detection": "oauth_consent",
     "kind": "Scheduled",
     "properties": {
       "displayName": "[ITK] OAuth consent with high-risk scopes or admin consent",
@@ -168,6 +170,7 @@
   },
   {
     "id": "7c0f3e5a-1d2b-4c8e-9f10-000000000012",
+    "detection": "password_spray",
     "kind": "Scheduled",
     "properties": {
       "displayName": "[ITK] Password spray: distinct users per source / ASN cluster",

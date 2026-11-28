@@ -33,7 +33,7 @@ def iso_duration(s: str) -> str:
     return f"P{n}D" if unit == "d" else f"PT{n}{unit.upper()}"
 
 
-def rule_to_arm(doc: dict) -> dict:
+def rule_to_arm(doc: dict, detection: str) -> dict:
     techniques = sorted({t.split(".")[0] for t in doc.get("relevantTechniques", [])})
     inc = doc.get("incidentConfiguration", {"createIncident": True})
     grp = dict(inc.get("groupingConfiguration", {"enabled": False}))
@@ -62,11 +62,13 @@ def rule_to_arm(doc: dict) -> dict:
         "eventGroupingSettings": {"aggregationKind": "AlertPerResult"},  # one alert per row
         "incidentConfiguration": {"createIncident": inc.get("createIncident", True), "groupingConfiguration": grp},
     }
-    return {"id": doc["id"], "kind": "Scheduled", "properties": {k: v for k, v in props.items() if v is not None}}
+    return {"id": doc["id"], "detection": detection, "kind": "Scheduled",
+            "properties": {k: v for k, v in props.items() if v is not None}}
 
 
 def build_rules() -> list[dict]:
-    return [rule_to_arm(yaml.safe_load(p.read_text())) for p in sorted(ROOT.glob("detections/*/tuned.yaml"))]
+    return [rule_to_arm(yaml.safe_load(p.read_text()), p.parent.name)
+            for p in sorted(ROOT.glob("detections/*/tuned.yaml"))]
 
 
 def build_network_csv() -> str:

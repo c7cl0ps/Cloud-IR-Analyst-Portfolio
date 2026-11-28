@@ -1,19 +1,34 @@
-// Identity Triage Kit: lab deployment (one workspace standing in for the MSSP side).
-// STATUS: scaffold, not yet compiled or deployed (Phase 3 / live-trial week).
+// Identity Triage Kit: lab deployment. One workspace plays both the "customer" and the
+// "MSSP" role. In production the rules + watchlists go to each customer workspace (via
+// Lighthouse) and the playbooks, Function, Key Vault and TenantConfig live in the MSSP tenant.
+//
+// STATUS: written, not yet compiled or deployed (live-trial week).
+//   python tools/build_sentinel.py            # regenerate rules/watchlists first
 //   az bicep build --file infra/main.bicep
-//   az deployment group create -g rg-itk-lab -f infra/main.bicep
-// Tear down after recording: az group delete -n rg-itk-lab
+//   az group create -n rg-itk-lab -l australiaeast
+//   az deployment group create -g rg-itk-lab -f infra/main.bicep -p sentinelAutomationPrincipalId=<id>
+//   python tools/build_function.py && az functionapp deployment source config-zip -g rg-itk-lab -n <func> --src dist/function.zip
+//   Then authorise the Teams connection once in the portal (API connections -> itk-conn-teams).
+// Tear down after recording:  az group delete -n rg-itk-lab
 
 @description('Short prefix for resource names')
 param prefix string = 'itk'
 param location string = resourceGroup().location
 
-@description('URL of the scoring Function (deployed separately in Phase 3)')
-@secure()
-param scoringFunctionUrl string = ''
+@description('Object ID of the "Azure Security Insights" service principal in your tenant (appId 98785600-1bb7-4fb9-b9fa-19afe2c8a360): az ad sp show --id 98785600-1bb7-4fb9-b9fa-19afe2c8a360 --query id -o tsv. Sentinel needs it to run playbooks from automation rules.')
+param sentinelAutomationPrincipalId string
+
+@description('Teams team (group) and channel IDs for the approval card')
+param teamsGroupId string = ''
+param teamsChannelId string = ''
+
+@description('Set false on the very first deploy if listKeys on the new Function fails; redeploy with true after the code is published.')
+param deployPlaybooks bool = true
 
 var suffix = uniqueString(resourceGroup().id)
+var rules = loadJsonContent('generated/analytic_rules.json')
 
+// ------------------------------------------------------------------ workspace + Sentinel
 resource law 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${prefix}-law-${suffix}'
   location: location
@@ -30,6 +45,38 @@ resource sentinel 'Microsoft.SecurityInsights/onboardingStates@2024-03-01' = {
   properties: {}
 }
 
+// ------------------------------------------------------------------ watchlists
+var watchlists = [
+  { alias: 'TenantConfig', key: 'WorkspaceName', file: 'tenant_config.csv', csv: loadTextContent('../watchlists/tenant_config.csv') }
+  { alias: 'ApprovedApps', key: 'AppId', file: 'approved_apps.csv', csv: loadTextContent('../watchlists/approved_apps.csv') }
+  { alias: 'NetworkClassification', key: 'ASN', file: 'network_classification.csv', csv: loadTextContent('../watchlists/network_classification.csv') }
+]
+
+resource wl 'Microsoft.SecurityInsights/watchlists@2024-03-01' = [for w in watchlists: {
+  scope: law
+  name: w.alias
+  dependsOn: [ sentinel ]
+  properties: {
+    displayName: w.alias
+    provider: 'Identity Triage Kit'
+    source: w.file
+    itemsSearchKey: w.key
+    contentType: 'text/csv'
+    numberOfLinesToSkip: 0
+    rawContent: w.csv
+  }
+}]
+
+// ------------------------------------------------------------------ analytic rules (generated from detections/*/tuned.yaml)
+resource rule 'Microsoft.SecurityInsights/alertRules@2024-03-01' = [for r in rules: {
+  scope: law
+  name: r.id
+  kind: 'Scheduled'
+  dependsOn: [ sentinel, wl ]
+  properties: r.properties
+}]
+
+// ------------------------------------------------------------------ secrets + evidence + observability
 resource kv 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: '${prefix}-kv-${take(suffix, 8)}'
   location: location
@@ -42,96 +89,224 @@ resource kv 'Microsoft.KeyVault/vaults@2023-07-01' = {
   }
 }
 
-// TenantConfig watchlist (one row per customer). Uploaded from watchlists/tenant_config.csv.
-resource tenantConfig 'Microsoft.SecurityInsights/watchlists@2024-03-01' = {
-  scope: law
-  name: 'TenantConfig'
-  dependsOn: [ sentinel ]
+resource st 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: '${prefix}st${take(suffix, 10)}'
+  location: location
+  sku: { name: 'Standard_LRS' }
+  kind: 'StorageV2'
   properties: {
-    displayName: 'TenantConfig'
-    provider: 'Identity Triage Kit'
-    source: 'tenant_config.csv'
-    itemsSearchKey: 'WorkspaceName'
-    contentType: 'text/csv'
-    numberOfLinesToSkip: 0
-    rawContent: loadTextContent('../watchlists/tenant_config.csv')
+    minimumTlsVersion: 'TLS1_2'
+    allowBlobPublicAccess: false
+    supportsHttpsTrafficOnly: true
   }
 }
 
+resource blobSvc 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+  parent: st
+  name: 'default'
+  properties: {
+    isVersioningEnabled: true // overwrite-safe evidence; add a time-based immutability policy in production
+    deleteRetentionPolicy: { enabled: true, days: 30 }
+  }
+}
+
+resource evidence 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobSvc
+  name: 'evidence'
+  properties: { publicAccess: 'None' }
+}
+
+resource appi 'Microsoft.Insights/components@2020-02-02' = {
+  name: '${prefix}-appi-${suffix}'
+  location: location
+  kind: 'web'
+  properties: { Application_Type: 'web', WorkspaceResourceId: law.id }
+}
+
+// ------------------------------------------------------------------ scoring Function (itk.api behind HTTP)
+// Linux Consumption keeps the lab at ~$0. For production consider Flex Consumption and
+// identity-based AzureWebJobsStorage instead of a key.
+resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
+  name: '${prefix}-plan-${suffix}'
+  location: location
+  sku: { name: 'Y1', tier: 'Dynamic' }
+  kind: 'functionapp'
+  properties: { reserved: true }
+}
+
+resource func 'Microsoft.Web/sites@2023-12-01' = {
+  name: '${prefix}-func-${suffix}'
+  location: location
+  kind: 'functionapp,linux'
+  identity: { type: 'SystemAssigned' }
+  properties: {
+    serverFarmId: plan.id
+    httpsOnly: true
+    siteConfig: {
+      linuxFxVersion: 'Python|3.11'
+      minTlsVersion: '1.2'
+      ftpsState: 'Disabled'
+      appSettings: [
+        { name: 'AzureWebJobsStorage', value: 'DefaultEndpointsProtocol=https;AccountName=${st.name};AccountKey=${st.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}' }
+        { name: 'FUNCTIONS_EXTENSION_VERSION', value: '~4' }
+        { name: 'FUNCTIONS_WORKER_RUNTIME', value: 'python' }
+        { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appi.properties.ConnectionString }
+        { name: 'SCM_DO_BUILD_DURING_DEPLOYMENT', value: 'true' } // pip install requirements.txt on zip deploy
+      ]
+    }
+  }
+}
+
+// ------------------------------------------------------------------ API connections
 resource sentinelConn 'Microsoft.Web/connections@2016-06-01' = {
   name: '${prefix}-conn-sentinel'
   location: location
   properties: {
     displayName: 'sentinel'
     api: { id: subscriptionResourceId('Microsoft.Web/locations/managedApis', location, 'azuresentinel') }
-    parameterValueType: 'Alternative' // managed identity auth
+    parameterValueType: 'Alternative' // managed identity auth, no stored credentials
   }
 }
 
-resource playbook 'Microsoft.Logic/workflows@2019-05-01' = {
-  name: '${prefix}-OAuthConsent-Triage'
+resource teamsConn 'Microsoft.Web/connections@2016-06-01' = {
+  name: '${prefix}-conn-teams'
+  location: location
+  properties: {
+    displayName: 'teams'
+    api: { id: subscriptionResourceId('Microsoft.Web/locations/managedApis', location, 'teams') }
+    // OAuth connection: authorise once in the portal after deploy (a person signs in).
+  }
+}
+
+// ------------------------------------------------------------------ playbooks: one definition, one instance per detection
+var definition = loadJsonContent('../playbooks/ITK-Triage/workflow.json')
+
+resource playbook 'Microsoft.Logic/workflows@2019-05-01' = [for r in rules: if (deployPlaybooks) {
+  name: '${prefix}-triage-${replace(r.detection, '_', '-')}'
   location: location
   identity: { type: 'SystemAssigned' }
   properties: {
     state: 'Enabled'
-    definition: loadJsonContent('../playbooks/ITK-Triage/workflow.json')
+    definition: definition
     parameters: {
-      '$connections': { value: { azuresentinel: {
-        connectionId: sentinelConn.id
-        connectionName: sentinelConn.name
-        id: sentinelConn.properties.api.id
-        connectionProperties: { authentication: { type: 'ManagedServiceIdentity' } }
-      } } }
+      '$connections': { value: {
+        azuresentinel: {
+          connectionId: sentinelConn.id
+          connectionName: sentinelConn.name
+          id: sentinelConn.properties.api.id
+          connectionProperties: { authentication: { type: 'ManagedServiceIdentity' } }
+        }
+        teams: {
+          connectionId: teamsConn.id
+          connectionName: teamsConn.name
+          id: teamsConn.properties.api.id
+        }
+      } }
+      detection: { value: r.detection }
+      functionBaseUrl: { value: 'https://${func.properties.defaultHostName}' }
+      functionKey: { value: deployPlaybooks ? listKeys('${func.id}/host/default', '2023-12-01').functionKeys.default : '' }
       msspWorkspaceId: { value: law.properties.customerId }
-      scoringFunctionUrl: { value: scoringFunctionUrl }
       keyVaultName: { value: kv.name }
-      // Single source of truth: the playbook runs the exact .kql files the local runner tests.
-      q_capability: { value: 'Usage | where TimeGenerated > ago(7d) | distinct DataType' }
-      q_tenant_prevalence: { value: loadTextContent('../enrichment/oauth_consent/tenant_prevalence.kql') }
-      q_cross_tenant_prevalence: { value: loadTextContent('../enrichment/oauth_consent/cross_tenant_prevalence.kql') }
-      q_sp_signins: { value: loadTextContent('../enrichment/oauth_consent/sp_signins.kql') }
-      q_graph_activity: { value: loadTextContent('../enrichment/oauth_consent/graph_activity.kql') }
-      q_user_signin_context: { value: loadTextContent('../enrichment/oauth_consent/user_signin_context.kql') }
+      evidenceContainerUrl: { value: '${st.properties.primaryEndpoints.blob}${evidence.name}' }
+      teamsGroupId: { value: teamsGroupId }
+      teamsChannelId: { value: teamsChannelId }
+      // Single source of truth: the same .kql files the local runner and tests execute.
+      q_capability_probe: { value: loadTextContent('../enrichment/_capability_probe.kql') }
+      q_tenant_config: { value: loadTextContent('../enrichment/_tenant_config.kql') }
     }
+  }
+}]
+
+// ------------------------------------------------------------------ automation rules: incident from rule X -> playbook X
+resource automation 'Microsoft.SecurityInsights/automationRules@2024-03-01' = [for (r, i) in rules: if (deployPlaybooks) {
+  scope: law
+  name: guid(law.id, r.id, 'itk-automation')
+  dependsOn: [ rbacSentinelRunsPlaybooks ]
+  properties: {
+    displayName: 'ITK: triage ${r.detection}'
+    order: 10 + i
+    triggeringLogic: {
+      isEnabled: true
+      triggersOn: 'Incidents'
+      triggersWhen: 'Created'
+      conditions: [ {
+        conditionType: 'Property'
+        conditionProperties: {
+          propertyName: 'IncidentRelatedAnalyticRuleIds'
+          operator: 'Contains'
+          propertyValues: [ rule[i].id ]
+        }
+      } ]
+    }
+    actions: [ {
+      order: 1
+      actionType: 'RunPlaybook'
+      actionConfiguration: { tenantId: subscription().tenantId, logicAppResourceId: playbook[i].id }
+    } ]
+  }
+}]
+
+// ------------------------------------------------------------------ least-privilege RBAC
+var roles = {
+  logAnalyticsReader: '73c42c96-874c-492b-b04d-ab87d138a893'
+  sentinelResponder: '3e150937-b8fe-4cfb-8069-0eaf05ecd056'
+  keyVaultSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
+  storageBlobDataContributor: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+  sentinelAutomationContributor: 'f4c81013-99ee-4d62-a7ee-b3f1f648599a'
+}
+
+// Sentinel itself must be allowed to trigger playbooks in this resource group.
+resource rbacSentinelRunsPlaybooks 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(resourceGroup().id, sentinelAutomationPrincipalId, roles.sentinelAutomationContributor)
+  properties: {
+    principalId: sentinelAutomationPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.sentinelAutomationContributor)
   }
 }
 
-// Least privilege for the playbook identity: read logs + read KV secrets. Nothing else.
-var roles = {
-  logAnalyticsReader: '73c42c96-874c-492b-b04d-ab87d138a893'
-  keyVaultSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
-  sentinelResponder: '3e150937-b8fe-4cfb-8069-0eaf05ecd056'
-}
-
-resource rLaw 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+// Every playbook: read logs, comment on/update incidents.
+resource rbacLaw 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, i) in rules: if (deployPlaybooks) {
   scope: law
-  name: guid(law.id, playbook.id, roles.logAnalyticsReader)
+  name: guid(law.id, r.id, roles.logAnalyticsReader)
   properties: {
-    principalId: playbook.identity.principalId
+    principalId: playbook[i].identity.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.logAnalyticsReader)
   }
-}
+}]
 
-resource rSentinel 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource rbacResponder 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, i) in rules: if (deployPlaybooks) {
   scope: law
-  name: guid(law.id, playbook.id, roles.sentinelResponder)
+  name: guid(law.id, r.id, roles.sentinelResponder)
   properties: {
-    principalId: playbook.identity.principalId
+    principalId: playbook[i].identity.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.sentinelResponder)
   }
-}
+}]
 
-resource rKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+// Only the OAuth playbook needs the Graph cert and the evidence container.
+resource rbacKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, i) in rules: if (deployPlaybooks && r.detection == 'oauth_consent') {
   scope: kv
-  name: guid(kv.id, playbook.id, roles.keyVaultSecretsUser)
+  name: guid(kv.id, r.id, roles.keyVaultSecretsUser)
   properties: {
-    principalId: playbook.identity.principalId
+    principalId: playbook[i].identity.principalId
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.keyVaultSecretsUser)
   }
-}
+}]
+
+resource rbacEvidence 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, i) in rules: if (deployPlaybooks && r.detection == 'oauth_consent') {
+  scope: evidence
+  name: guid(evidence.id, r.id, roles.storageBlobDataContributor)
+  properties: {
+    principalId: playbook[i].identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.storageBlobDataContributor)
+  }
+}]
 
 output workspaceId string = law.properties.customerId
-output playbookPrincipalId string = playbook.identity.principalId
+output functionHost string = func.properties.defaultHostName
+output keyVaultName string = kv.name
