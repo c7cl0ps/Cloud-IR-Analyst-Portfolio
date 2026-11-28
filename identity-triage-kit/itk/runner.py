@@ -74,6 +74,7 @@ class Enrichment:
     requires: list[str]
     params: list[tuple[str, str]]
     scope: str  # "tenant" or "mssp"
+    returns: str = "row"  # "row" = one summary row; "rows" = a table (e.g. one row per account)
 
     @classmethod
     def load(cls, path: Path) -> "Enrichment":
@@ -81,9 +82,10 @@ class Enrichment:
         req = re.search(r"^//\s*requires:\s*(.+)$", text, re.M)
         par = re.search(r"^//\s*params:\s*(.+)$", text, re.M)
         scope = re.search(r"^//\s*scope:\s*(\w+)", text, re.M)
+        returns = re.search(r"^//\s*returns:\s*(\w+)", text, re.M)
         params = [tuple(p.strip().split(":")) for p in par.group(1).split(",")] if par else []
         return cls(path.stem, text, [t.strip() for t in req.group(1).split(",")] if req else [],
-                   params, scope.group(1) if scope else "tenant")
+                   params, scope.group(1) if scope else "tenant", returns.group(1) if returns else "row")
 
     def render(self, values: dict, source_refs: list[str] | None = None) -> str:
         """source_refs expands __ALL_TENANTS_<Table>__: each ref is a table prefix such as

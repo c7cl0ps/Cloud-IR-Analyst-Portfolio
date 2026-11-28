@@ -4,7 +4,7 @@ calls the same itk.api functions the Azure Function exposes.
     python -m itk.triage oauth                          # triage every tenant, write cards
     python -m itk.triage spray                          # password spray (recommend-only)
     python -m itk.triage travel                         # impossible travel (recommend-only)
-    python -m itk.triage oauth --tenant tenant_c
+    python -m itk.triage oauth --tenant tenant_b
     python -m itk.triage oauth --decision contain       # plan containment (dry run) for contain-recommended
     python -m itk.triage oauth --decision contain --execute   # apply to the MOCK Graph
 
@@ -71,7 +71,7 @@ def triage(k: Kusto, cfg: dict, detection: str, all_dbs: list[str], graph: MockG
         kql = {}
         for q in p["queries"]:
             rows = k.query(db, q["kql"])   # locally the MSSP and tenant "workspaces" share one engine
-            kql[q["name"]] = rows[0] if rows else {}
+            kql[q["name"]] = rows if q["returns"] == "rows" else (rows[0] if rows else {})
         incident = f"{db}-{short}-{i:03d}"
         r = score_alert(detection, a, kql, tables, "IdentityProtection" in caps, sp, p["skipped"],
                         cfg["AllowAutoContain"], cfg["DisplayName"], incident, now)

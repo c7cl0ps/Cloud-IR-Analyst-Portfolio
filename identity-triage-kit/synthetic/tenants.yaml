@@ -1,5 +1,6 @@
-# Three fictional tenants with deliberately different licensing and ingestion.
-# This is the whole point of the kit: detections and playbooks must cope with all three.
+# Two fictional tenants with deliberately different licensing and ingestion. Every tenant
+# ingests at least SigninLogs + AuditLogs; richer tenants add Graph activity, SP sign-ins and P2 risk.
+# Detections and playbooks must cope with both.
 tenants:
   - key: tenant_a
     tenant_id: 00000000-0000-4000-8000-00000000000a
@@ -27,15 +28,3 @@ tenants:
     risk_data: false         # no P2: risk fields come back "hidden"
     tables: [SigninLogs, AuditLogs]
 
-  - key: tenant_c
-    tenant_id: 00000000-0000-4000-8000-00000000000c
-    display: "Tenant C (fictional; audit logs only)"
-    domain: tenant-c.example
-    home: WLG
-    corp_ip: 203.0.113.30
-    home_ip_prefix: "203.0.113."
-    home_ip_range: [150, 199]
-    asn: 64511
-    users: 25
-    risk_data: false
-    tables: [AuditLogs]

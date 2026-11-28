@@ -42,9 +42,12 @@ def plan(detection: str, alert: dict, probe_tables, source_refs: list[str]) -> d
                 skipped.append({"enrichment": e.name, "missing": missing})
                 continue
         kql = e.render(values, source_refs)
-        # kqlPacked returns one JSON column, so the Logic App can json() it without indexing columns.
-        queries.append({"name": e.name, "scope": e.scope, "kql": kql,
-                        "kqlPacked": kql.rstrip().rstrip(";") + "\n| project Row = pack_all()"})
+        # kqlPacked returns ONE row with ONE JSON column, so the Logic App can json() it without
+        # indexing columns: a bag for summary queries, a list of bags for table queries.
+        body = kql.rstrip().rstrip(";")
+        packed = body + ("\n| summarize Row = make_list(pack_all())" if e.returns == "rows"
+                         else "\n| project Row = pack_all()")
+        queries.append({"name": e.name, "scope": e.scope, "returns": e.returns, "kql": kql, "kqlPacked": packed})
     return {"queries": queries, "skipped": skipped}
 
 
@@ -67,7 +70,11 @@ def score_alert(detection: str, alert: dict, kql_results: dict, probe_tables, ri
         sr.auto_contain_eligible = False
     s = sr.to_dict()
     recs = recommendations(d["model"], sr, alert)
+    table = kql_results.get(d["table"]) if d.get("table") else None
+    if table is not None and d.get("table_recs"):
+        recs = d["table_recs"](table) + recs   # who-to-do-what first, tenant-level steps after
     return {"detection": detection, "score": s, "recommendations": recs, "skipped": skipped,
             "available": sorted(avail), "can_contain": d["can_contain"],
-            "card": build_card(detection, alert, s, skipped, recs, tenant_display, incident, graph_sp),
+            "card": build_card(detection, alert, s, skipped, recs, tenant_display, incident, graph_sp, table),
+            "table": table,
             "facts": facts}

@@ -68,7 +68,9 @@ entityMappings:
 # Every field the triage Function needs travels in customDetails (key: column).
 customDetails:
   FirstSeen: FirstSeen
+  LastSeen: LastSeen
   SourceKey: SourceKey
+  SourceIps: SourceIps
   IPAddress: IPAddress
   Asn: AutonomousSystemNumber
   NetworkType: NetworkType

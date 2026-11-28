@@ -81,6 +81,10 @@
   .v-review{background:rgba(245,158,11,.15);color:#fcd34d}
   .v-likely_benign{background:rgba(52,211,153,.12);color:#6ee7b7}
   .v-review_low_visibility{background:rgba(148,163,184,.15);color:#e2e8f0}
+  .prio{display:inline-block;font:700 11px var(--mono);padding:2px 7px;border-radius:6px}
+  .prio.p1{background:rgba(244,63,94,.18);color:#fda4af}.prio.p2{background:rgba(245,158,11,.15);color:#fcd34d}
+  .prio.p3{background:rgba(56,189,248,.12);color:#7dd3fc}.prio.p4{background:rgba(100,116,139,.15);color:#cbd5e1}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:6px 0 10px}
   .signals{list-style:none;margin:0;padding:0}
   .signals li{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
   .signals .w{font:600 12px var(--mono);min-width:38px;text-align:right}
@@ -125,11 +129,11 @@
 
   <section id="results">
     <h2>Naive vs tuned</h2>
-    <p class="sub">Synthetic data, 3 fictional tenants, 7-day window. Tenants that don't ingest a rule's table are excluded from that rule's totals.</p>
+    <p class="sub">Synthetic data, 2 fictional tenants, 7-day window.</p>
     <div class="grid3" id="stats"></div>
 
-    <h2>Three tenants, three levels of visibility</h2>
-    <p class="sub">The kit probes what each tenant actually ingests and only runs the checks that tenant can support. A check it can't run lowers <em>confidence</em>; it never quietly lowers risk.</p>
+    <h2>Two tenants, two levels of visibility</h2>
+    <p class="sub">Every tenant ingests at least sign-in and audit logs; richer tenants add risk data, Graph activity and service-principal sign-ins. The kit probes what each tenant actually ingests and only runs the checks that tenant can support. A check it can't run lowers <em>confidence</em>; it never quietly lowers risk.</p>
     <div class="grid3" id="tenants"></div>
   </section>
 
@@ -252,7 +256,7 @@ function show(i) {
       ${kqlBlock('Naive rule', 'baseline', d.naiveKql)}
       ${kqlBlock('Tuned rule', `runs every ${d.frequency} over ${d.period} · ${d.techniques.join(', ')}`, d.tunedKql)}
     </div>
-    <h3>Run against the three tenants</h3>
+    <h3>Run against both tenants</h3>
     <p class="sub">Every row below is real output from these queries. Hover a label for the scenario it matches.</p>
     <div class="runs">${runs}</div>
     <h3>Triage: what the playbook does with each tuned alert</h3>
@@ -286,12 +290,36 @@ function alertDetail(a) {
         ${a.recs.length ? `<h3>Recommended response</h3><ol class="notes">${a.recs.map(r => `<li>${esc(r)}</li>`).join('')}</ol>` : ''}</div>
       <div><h3 style="margin-top:0">Approval card (Teams Adaptive Card)</h3>${renderCard(a.card)}</div>
     </div>
+    ${accountTable(a)}
     <h3>Enrichment KQL that ran for this alert</h3>
     <p class="sub" style="margin-bottom:4px">Parameters are filled in from the alert. Locally, <span class="mono">database("…")</span> stands in for Sentinel's <span class="mono">workspace("…")</span>.</p>
     ${a.enrichments.map(e => `<details><summary><code>${esc(e.name)}</code> · ${e.scope === 'mssp' ? 'cross-tenant (MSSP view)' : 'this tenant'}</summary>
-      ${kqlBlock(e.name + '.kql', 'as executed', e.kql)}<div class="res">Result: ${esc(JSON.stringify(e.result))}</div></details>`).join('')}
+      ${kqlBlock(e.name + '.kql', 'as executed', e.kql)}<div class="res">Result: ${Array.isArray(e.result)
+        ? `${e.result.length} rows (the per-account table above)` : esc(JSON.stringify(e.result))}</div></details>`).join('')}
     ${a.skipped.length ? `<p class="muted" style="font-size:13px;margin-top:10px">Skipped: ${a.skipped.map(x => `<span class="mono">${esc(x.enrichment)}</span> (no ${esc(x.missing.join('/'))})`).join(', ')}</p>` : ''}
   </div>`;
+}
+
+// ---- per-account triage table (table-shaped enrichments, e.g. password spray) -------------------
+const PRIO = {1: 'Act now', 2: 'Reset password', 3: 'Tell the user', 4: 'No action'};
+function accountTable(a) {
+  const e = a.enrichments.find(x => Array.isArray(x.result));
+  if (!e) return '';
+  const rows = [...e.result].sort((x, y) => x.Priority - y.Priority || x.UserPrincipalName.localeCompare(y.UserPrincipalName));
+  const needs = rows.filter(r => r.Priority < 4), rest = rows.filter(r => r.Priority >= 4);
+  const tr = r => `<tr><td><span class="prio p${r.Priority}" title="${PRIO[r.Priority]}">P${r.Priority}</span></td>
+    <td>${esc(r.UserPrincipalName)}</td><td>${esc(r.Outcome)}</td><td>${fmt(r.Attempts)}</td>
+    <td>${fmt(r.ResultCodes)}</td><td>${fmt(r.ClientApps)}</td>
+    <td>${fmt(r.SuspiciousSignInsDetail)}</td><td>${r.MfaRegisteredAfter ? '<b class="bad">yes</b>' : '-'}</td></tr>`;
+  const head = `<thead><tr><th></th><th>Account</th><th>Outcome</th><th>Attempts</th><th>Result codes</th><th>Clients</th>
+    <th>Suspicious sign-ins after</th><th>MFA added after</th></tr></thead>`;
+  return `<h3>Per-account triage: ${rows.length} accounts → ${needs.length} need a human</h3>
+    <p class="sub" style="margin-bottom:4px">One row per targeted account, worst first, built by <span class="mono">${esc(e.name)}.kql</span>.
+      This replaces opening each affected user. The playbook posts the full table to the incident; the card shows the accounts that need action.</p>
+    <div class="legend">${Object.entries(PRIO).map(([p, t]) => `<span><span class="prio p${p}">P${p}</span> ${t}</span>`).join('')}</div>
+    <div class="tw"><table>${head}<tbody>${needs.map(tr).join('')}</tbody></table></div>
+    ${rest.length ? `<details><summary>${rest.length} failed-only accounts (no per-account action; blocking the source covers them)</summary>
+      <div class="tw" style="border:0;border-radius:0"><table>${head}<tbody>${rest.map(tr).join('')}</tbody></table></div></details>` : ''}`;
 }
 
 // ---- minimal Adaptive Card renderer (TextBlock, ColumnSet, FactSet, Action.Submit) --------------

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -214,9 +215,9 @@ class World:
                     RequestUri=f"https://graph.microsoft.com/v1.0{uri}", ResponseStatusCode=200,
                     IPAddress=ip))
 
-    def oauth_scenarios(self, ta, tb, tc):
+    def oauth_scenarios(self, ta, tb):
         # Benign: popular verified app with low scopes, consented by many users in every tenant.
-        for t, users in ((ta, [3, 7, 12, 18, 25, 31, 44, 52]), (tb, [2, 9, 14, 22, 30]), (tc, [5, 8, 11])):
+        for t, users in ((ta, [3, 7, 12, 18, 25, 31, 44, 52]), (tb, [2, 9, 14, 22, 30])):
             for n in users:
                 self.consent(t, self.upn(t, n), "meetingnotes", self.rng.randint(600, 9000))
             self.label(f"oauth-meetingnotes-{t['key']}", "oauth_consent", t, "benign",
@@ -232,17 +233,16 @@ class World:
         self.label("oauth-mailmerge-a", "oauth_consent", ta, "benign",
                    [{"AppId": APPS["mailmerge"]["appId"]}], "Verified app, high scopes, legitimate use")
         # Benign: unverified app with only User.Read.
-        self.consent(tc, self.upn(tc, 10), "taskyboard", 2900)
-        self.label("oauth-taskyboard-c", "oauth_consent", tc, "benign",
+        self.consent(tb, self.upn(tb, 10), "taskyboard", 2900)
+        self.label("oauth-taskyboard-b", "oauth_consent", tb, "benign",
                    [{"AppId": APPS["taskyboard"]["appId"]}], "Unverified but trivial scope")
-        # MALICIOUS: consent-phishing campaign across three customers within ~3 hours.
+        # MALICIOUS: consent-phishing campaign across two customers within ~2 hours.
         sp = self.consent(ta, self.upn(ta, 33), "docviewer", 360)
         self.app_activity(ta, "docviewer", sp, self.upn(ta, 33), 360, "198.51.100.90",
                           [("/me/messages", "GET", 180), ("/me/sendMail", "POST", 12),
                            ("/me/drive/root/children", "GET", 20)])
         self.consent(tb, self.upn(tb, 19), "docviewer", 240)
-        self.consent(tc, self.upn(tc, 4), "docviewer", 180)
-        for t in (ta, tb, tc):
+        for t in (ta, tb):
             self.label(f"oauth-docviewer-{t['key']}", "oauth_consent", t, "malicious",
                        [{"AppId": APPS["docviewer"]["appId"]}], "Illicit consent grant campaign")
 
@@ -255,9 +255,15 @@ class World:
             self.signin(ta, self.upn(ta, n), 300 - i * 0.6, "198.51.100.23", 64600, "AMS", result,
                         client="Mobile Apps and Desktop clients", ua="python-requests/2.31",
                         auth_req="singleFactorAuthentication")
+        # Second pass on three accounts trips smart lockout (50053): targeted, not compromised,
+        # but the user will be locked out and should hear from the SOC.
+        for n in (40, 41, 42):
+            self.signin(ta, self.upn(ta, n), 270 - n * 0.1, "198.51.100.23", 64600, "AMS", "50053",
+                        client="Mobile Apps and Desktop clients", ua="python-requests/2.31",
+                        auth_req="singleFactorAuthentication")
         self.label("spray-a", "password_spray", ta, "malicious",
                    [{"IPAddress": "198.51.100.23"}, {"AutonomousSystemNumber": 64600}],
-                   "Single-IP spray; u017 password valid (50076)")
+                   "Single-IP spray; u017 password valid (50076); u040-u042 locked out")
         # MALICIOUS (B): low-and-slow over IMAP from 6 IPs in one hosting ASN, under any per-IP
         # threshold. One legacy-auth success means no MFA was ever asked.
         ips = [f"198.51.100.{130 + k}" for k in range(6)]
@@ -265,9 +271,20 @@ class World:
             result = "0" if n == 15 else "50126"   # u015 falls to legacy auth
             self.signin(tb, self.upn(tb, n), 600 - i * 11, ips[i % 6], 64601, "SIN", result,
                         client="IMAP4", ua="", auth_req="singleFactorAuthentication")
+        # Follow-on: with the password, the attacker signs in to the browser from a *different*
+        # provider (so it isn't part of the spray source) and registers their own MFA method.
+        upn15 = self.upn(tb, 15)
+        self.signin(tb, upn15, 420, "198.51.100.150", 64602, "SIN",
+                    ua="Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0")
+        self.emit(tb, "AuditLogs", dict(
+            TimeGenerated=self.ts(415), OperationName="User registered security info",
+            Category="UserManagement", Result="success", CorrelationId=did("spray-b-mfa", upn15),
+            InitiatedBy={"user": {"userPrincipalName": upn15, "id": self.uid(tb, upn15), "ipAddress": "198.51.100.150"}},
+            TargetResources=[{"id": self.uid(tb, upn15), "displayName": upn15, "type": "User", "modifiedProperties": []}],
+            AdditionalDetails=[{"key": "Method", "value": "Authenticator App"}]))
         self.label("spray-b", "password_spray", tb, "malicious",
                    [{"AutonomousSystemNumber": 64601}, {"IPAddress": ips}],
-                   "Distributed IMAP spray; u015 legacy-auth success")
+                   "Distributed IMAP spray; u015 legacy-auth success, then browser sign-in + MFA registration")
         # BENIGN (A): Monday-morning office NAT, many users fat-finger then succeed.
         for n in range(1, 13):
             self.signin(ta, self.upn(ta, n), 1500 + n, ta["corp_ip"], ta["asn"], ta["home"], "50126",
@@ -361,6 +378,11 @@ class World:
 
     def write(self, tenants):
         OUT.mkdir(parents=True, exist_ok=True)
+        keep = {t["key"] for t in tenants}
+        for stale in (d for d in OUT.iterdir() if d.is_dir() and d.name not in keep):
+            # A tenant removed from tenants.yaml must not linger. Best effort: OneDrive/AV can hold the
+            # folder open on Windows; the loader only trusts ground_truth.json's tenant list anyway.
+            shutil.rmtree(stale, ignore_errors=True)
         for tkey, tables in self.rows.items():
             d = OUT / tkey
             d.mkdir(exist_ok=True)
@@ -379,11 +401,11 @@ class World:
 def generate(now: datetime | None = None) -> Path:
     now = now or datetime.now(timezone.utc).replace(second=0, microsecond=0)
     tenants = yaml.safe_load((HERE / "tenants.yaml").read_text())["tenants"]
-    ta, tb, tc = tenants
+    ta, tb = tenants
     w = World(now)
     for t in tenants:
         w.baseline(t)
-    w.oauth_scenarios(ta, tb, tc)
+    w.oauth_scenarios(ta, tb)
     w.spray_scenarios(ta, tb)
     w.travel_scenarios(ta, tb)
     w.watchlists(tenants)

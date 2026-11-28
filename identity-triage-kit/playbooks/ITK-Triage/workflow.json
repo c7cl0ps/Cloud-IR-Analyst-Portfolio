@@ -214,7 +214,7 @@
         "method": "post", "path": "/Incidents/Comment",
         "body": {
           "incidentArmId": "@triggerBody()?['object']?['id']",
-          "message": "<p><b>Identity Triage Kit</b>: risk @{body('Score')?['score']?['risk']}, confidence @{mul(body('Score')?['score']?['confidence'], 100)}%, verdict <b>@{body('Score')?['score']?['verdict']}</b></p><p>Couldn't check: @{join(body('Score')?['blindSpots'], ', ')}</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p>"
+          "message": "<p><b>Identity Triage Kit</b>: risk @{body('Score')?['score']?['risk']}, confidence @{mul(body('Score')?['score']?['confidence'], 100)}%, verdict <b>@{body('Score')?['score']?['verdict']}</b></p><p>Couldn't check: @{join(body('Score')?['blindSpots'], ', ')}</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p>@{body('Score')?['triageTableHtml']}"
         }
       }
     },

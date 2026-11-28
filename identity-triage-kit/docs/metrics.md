@@ -19,22 +19,19 @@ All numbers come from the synthetic lab (`python -m itk.metrics`), scored agains
 | Detection | Tenant | Naive alerts (FP) | Tuned alerts (FP) | Attacks caught (naive) | Attacks caught (tuned) | Est. analyst min: naive -> tuned+playbook |
 |---|---|---|---|---|---|---|
 | oauth_consent | tenant_a | 10 (9) | 2 (1) | 1/1 | 1/1 | 200 -> 10 |
-| oauth_consent | tenant_b | 7 (6) | 1 (0) | 1/1 | 1/1 | 140 -> 5 |
-| oauth_consent | tenant_c | 5 (4) | 1 (0) | 1/1 | 1/1 | 100 -> 5 |
+| oauth_consent | tenant_b | 8 (7) | 1 (0) | 1/1 | 1/1 | 160 -> 5 |
 | password_spray | tenant_a | 2 (1) | 1 (0) | 1/1 | 1/1 | 50 -> 8 |
 | password_spray | tenant_b | 2 (2) | 1 (0) | 0/1 | 1/1 | 50 -> 8 |
-| password_spray | tenant_c | n/a: required table not ingested |  |  |  |  |
 | impossible_travel | tenant_a | 3 (2) | 1 (0) | 1/1 | 1/1 | 45 -> 5 |
 | impossible_travel | tenant_b | 5 (2) | 2 (0) | 2/2 | 2/2 | 75 -> 10 |
-| impossible_travel | tenant_c | n/a: required table not ingested |  |  |  |  |
 
 *Minutes are assumptions (see `MINUTES_PER_ALERT` in `itk/metrics.py`), not measurements.*
 
-### Totals (tenants where the rule can run)
+### Totals
 
 | Detection | Alerts naive → tuned | False positives naive → tuned | Attacks caught naive → tuned |
 |---|---|---|---|
-| OAuth consent | 22 → 4 | 19 → 1 | 3/3 → 3/3 |
+| OAuth consent | 18 → 3 | 16 → 1 | 2/2 → 2/2 |
 | Password spray | 4 → 2 | 3 → 0 | **1/2 → 2/2** |
 | Impossible travel | 8 → 3 | 4 → 0 | 3/3 → 3/3 |
 
@@ -51,11 +48,12 @@ All numbers come from the synthetic lab (`python -m itk.metrics`), scored agains
 - **Impossible travel:** the naive rule flags a corporate VPN, a real flight (540 km/h) and a mobile
   carrier geo-IP. It also double-counts each attack, flagging both the outbound and the return leg.
   The tuned rule alerts on the anomalous leg only, and always on session replay.
+- **Spray triage per account.** Beyond the alert counts, the spray playbook turns 67 targeted accounts
+  (45 in tenant A, 22 in tenant B) into 7 that need a human. It also surfaces accounts that *failed* the spray
+  but were compromised another way (u008, u012), which a spray-only view would close as "failed".
 - **The same attack shows up in two rules.** The tenant B spray victim (`u015`, IMAP success from
   Singapore) also triggers impossible travel. That's realistic: correlate on the account, and the
   rule's `groupByEntities: [Account]` merges them into one incident.
-- **"n/a" is a result, not a gap.** Tenant C ingests only audit logs, so neither sign-in rule can
-  run there. The kit says so explicitly, instead of reporting "no spray detected".
 
 **Limitations:** the synthetic scenarios were written by the same person who wrote the rules,
 so these results are a regression test that the rules behave as designed, not proof that they

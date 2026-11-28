@@ -20,7 +20,7 @@ import yaml
 
 from itk import ROOT
 from itk.api import plan, score_alert
-from itk.detections import DETECTIONS
+from itk.detections import DETECTIONS, table_html
 
 
 class BadRequest(ValueError):
@@ -102,6 +102,8 @@ def handle_score(body: dict) -> dict:
                     bool(body.get("riskPopulated")), body.get("graphSp"), body.get("skipped"),
                     bool(body.get("allowAutoContain")), body.get("tenantDisplay", ""), body.get("incident", ""))
     r.pop("facts", None)
+    d = DETECTIONS[body["detection"]]
+    r["triageTableHtml"] = table_html(d["table"], r["table"] or []) if d.get("table") else ""
     r["canContain"] = r.pop("can_contain")   # HTTP API is camelCase throughout (caught by tests/test_playbook.py)
     r["cardJson"] = json.dumps(r["card"])   # Teams connector wants the card as a string
     r["blindSpots"] = sorted({m for u in r["score"]["unavailable"] for m in u["missing"]}

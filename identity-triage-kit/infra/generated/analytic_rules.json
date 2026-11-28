@@ -205,7 +205,9 @@
       ],
       "customDetails": {
         "FirstSeen": "FirstSeen",
+        "LastSeen": "LastSeen",
         "SourceKey": "SourceKey",
+        "SourceIps": "SourceIps",
         "IPAddress": "IPAddress",
         "Asn": "AutonomousSystemNumber",
         "NetworkType": "NetworkType",

@@ -1,7 +1,8 @@
 """Generate synthetic data and load it into the Kusto emulator: one database per tenant.
 
-A tenant database only gets the tables that tenant ingests. So a query for SigninLogs against
-tenant_c fails exactly as it would in a real audit-only workspace, and the kit has to handle it.
+A tenant database only gets the tables that tenant ingests. So a query for, say,
+MicrosoftGraphActivityLogs against tenant_b fails exactly as it would in a real workspace that
+doesn't ingest it, and the kit has to handle it.
 
 Usage: python -m itk.load
 """
@@ -48,7 +49,14 @@ def load(k: Kusto | None = None) -> None:
     if not k.ping():
         raise SystemExit("Kusto emulator not reachable. Run: docker compose -f kusto/docker-compose.yml up -d")
     out = generate()
-    for tdir in sorted(p for p in out.iterdir() if p.is_dir()):
+    # The generator's own list is authoritative (a stale folder on disk must never be loaded).
+    current = set(json.loads((out / "ground_truth.json").read_text())["tenants"])
+    for row in k.mgmt("NetDefaultDB", ".show databases"):
+        name = row.get("DatabaseName", "")
+        if name.startswith("tenant_") and name not in current:
+            k.mgmt("NetDefaultDB", f".drop database {name} ifexists")   # tenant removed from tenants.yaml
+            print(f"dropped stale database {name}")
+    for tdir in sorted(out / t for t in current):
         db = tdir.name
         k.mgmt("NetDefaultDB", f".drop database {db} ifexists")
         k.mgmt("NetDefaultDB", f".create database {db} volatile")

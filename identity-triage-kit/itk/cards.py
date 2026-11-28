@@ -61,8 +61,32 @@ def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, s
     }
 
 
+def accounts_section(rows: list[dict], show: int = 10) -> list[dict]:
+    """Worst-first slice of a per-account table as Adaptive Card rows. The full table goes in the
+    incident comment; the card shows only what needs a human."""
+    rows = sorted(rows, key=lambda r: (r.get("Priority", 9), r.get("UserPrincipalName", "")))
+    needs = [r for r in rows if r.get("Priority", 9) < 4]
+    out = [{"type": "TextBlock", "weight": "Bolder", "spacing": "Medium", "wrap": True,
+            "text": f"Affected accounts: {len(needs)} need action, {len(rows) - len(needs)} failed only"}]
+    for r in needs[:show]:
+        after = ", ".join(r.get("SuspiciousSignInsDetail") or [])
+        if r.get("MfaRegisteredAfter"):
+            after = (after + "; " if after else "") + "new MFA method"
+        out.append({"type": "ColumnSet", "spacing": "Small", "columns": [
+            {"type": "Column", "width": "stretch", "items": [
+                {"type": "TextBlock", "text": r["UserPrincipalName"], "wrap": True, "weight": "Bolder"}]},
+            {"type": "Column", "width": "stretch", "items": [
+                {"type": "TextBlock", "text": r.get("Outcome", ""), "wrap": True}]},
+            {"type": "Column", "width": "stretch", "items": [
+                {"type": "TextBlock", "text": after or "-", "wrap": True, "isSubtle": True}]}]})
+    if len(needs) > show:
+        out.append({"type": "TextBlock", "isSubtle": True, "wrap": True,
+                    "text": f"+{len(needs) - show} more needing action (see incident comment)"})
+    return out
+
+
 def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]], score: dict,
-                   recs: list[str], incident_ref: str) -> dict:
+                   recs: list[str], incident_ref: str, table: list[dict] | None = None) -> dict:
     """Card for recommend-only detections (spray, travel): the analyst runs the response steps,
     or approves them for an L2/IR playbook. Same layout as the OAuth card, so analysts learn one shape."""
     blind = sorted({m for u in score["unavailable"] for m in u["missing"]}) or ["none"]
@@ -84,6 +108,7 @@ def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]]
                 *({"title": k, "value": v} for k, v in facts),
                 {"title": "Couldn't see", "value": ", ".join(blind)},
             ]},
+            *(accounts_section(table) if table else []),
             {"type": "TextBlock", "text": "Why", "weight": "Bolder", "spacing": "Medium"}, *why,
             {"type": "TextBlock", "text": "Recommended response", "weight": "Bolder", "spacing": "Medium"}, *steps,
         ],

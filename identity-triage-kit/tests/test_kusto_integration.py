@@ -2,6 +2,7 @@
     docker compose -f kusto/docker-compose.yml up -d
     python -m itk.load
 """
+import json
 import unittest
 
 from itk.kusto import Kusto
@@ -31,9 +32,11 @@ class Integration(unittest.TestCase):
         self.assertEqual(b["naive"]["attacks_caught"], 0)   # per-IP threshold misses the rotation
         self.assertEqual(b["tuned"]["attacks_caught"], 1)
 
-    def test_audit_only_tenant_reports_no_visibility(self):
-        c = [r for r in self.rows if r["tenant"] == "tenant_c" and r["detection"] != "oauth_consent"]
-        self.assertTrue(c and all(r["tuned"] is None for r in c))
+    def test_every_rule_runs_in_every_tenant(self):
+        # Baseline: every tenant ingests at least SigninLogs + AuditLogs, so no rule may be "n/a".
+        self.assertTrue(self.rows)
+        for r in self.rows:
+            self.assertIsNotNone(r["tuned"], (r["detection"], r["tenant"]))
 
 
 @unittest.skipUnless(K.ping(), "Kusto emulator not running")
@@ -59,13 +62,13 @@ class SentinelRoundTrip(unittest.TestCase):
                 caps = capabilities(K, db)
                 tables = sorted(caps - {"IdentityProtection"})
                 risk = "IdentityProtection" in caps
-                refs = local_refs(["tenant_a", "tenant_b", "tenant_c"])
+                refs = local_refs(["tenant_a", "tenant_b"])
 
                 def run(queries):
                     out = {}
                     for q in queries:
                         rows = K.query(db, q["kql"])
-                        out[q["name"]] = rows[0] if rows else {}
+                        out[q["name"]] = rows if q.get("returns") == "rows" else (rows[0] if rows else {})
                     return out
 
                 for row in run_rule(K, db, Rule.load(d["rule"]), caps, "8d") or []:
@@ -104,9 +107,14 @@ class PackedQueries(unittest.TestCase):
         caps = capabilities(K, "tenant_a")
         for det, d in DETECTIONS.items():
             row = run_rule(K, "tenant_a", Rule.load(d["rule"]), caps, "8d")[0]
-            for q in plan(det, row, caps, local_refs(["tenant_a", "tenant_b", "tenant_c"]))["queries"]:
+            for q in plan(det, row, caps, local_refs(["tenant_a", "tenant_b"]))["queries"]:
                 a, b = K.query("tenant_a", q["kql"]), K.query("tenant_a", q["kqlPacked"])
-                self.assertEqual(norm(a[0]) if a else {}, norm(b[0]["Row"]) if b else {}, (det, q["name"]))
+                self.assertEqual(len(b), 1, (det, q["name"]))           # always exactly one packed row
+                if q["returns"] == "rows":                               # table: same rows, any order
+                    key = lambda r: json.dumps(norm(r), sort_keys=True, default=str)
+                    self.assertEqual(sorted(map(key, a)), sorted(map(key, b[0]["Row"])), (det, q["name"]))
+                else:
+                    self.assertEqual(norm(a[0]) if a else {}, norm(b[0]["Row"]) if b else {}, (det, q["name"]))
 
 
 if __name__ == "__main__":

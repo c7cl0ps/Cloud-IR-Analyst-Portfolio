@@ -1,0 +1,72 @@
+// Per-account triage table for a password spray: ONE ROW PER TARGETED ACCOUNT, worst first.
+// Replaces "open each affected user and read their sign-ins" with a single sorted table:
+//   - what the spray got:      signed in / password valid (MFA held) / locked out / failed only
+//   - how:                     attempts, result codes, client apps (legacy auth stands out)
+//   - what happened next:      successful sign-ins after the spray from a country the user has
+//                              never signed in from, or from a hosting provider; and MFA
+//                              methods registered after the spray
+// Priority 1 = act now (signed in, or follow-on activity), 2 = reset the password,
+// 3 = locked out (tell the user), 4 = failed only (covered by blocking the source).
+// requires: SigninLogs, AuditLogs
+// returns: rows
+// params: p_SourceIps:dynamic, p_FirstSeen:datetime, p_LastSeen:datetime
+let FailureCodes = dynamic(["50126", "50053", "50055", "50056"]);
+let PasswordOkCodes = dynamic(["50074", "50076", "50079", "50072"]);
+let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange ActiveSync",
+                             "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
+// 1. Everything the spray source did, per account
+let Targeted = SigninLogs
+    | where TimeGenerated between ((p_FirstSeen - 5m) .. (p_LastSeen + 5m))
+    | where IPAddress in (p_SourceIps)
+    | summarize Attempts = count(),
+                FirstAttempt = min(TimeGenerated), LastAttempt = max(TimeGenerated),
+                LockedOut = countif(ResultType == "50053") > 0,
+                PasswordValid = countif(ResultType in (PasswordOkCodes)) > 0,
+                SignedIn = countif(ResultType == "0") > 0,
+                LegacyAuth = countif(ClientAppUsed in (LegacyClients)) > 0,
+                ResultCodes = make_set(ResultType), ClientApps = make_set(ClientAppUsed)
+        by UserPrincipalName;
+let TargetedUsers = Targeted | project UserPrincipalName;
+let HostingAsns = _GetWatchlist('NetworkClassification')
+    | where tostring(WatchlistItem.NetworkType) == "hosting"
+    | project Asn = toint(SearchKey);
+// 2. Each targeted user's normal countries before the spray (their baseline)
+let Baseline = SigninLogs
+    | where TimeGenerated < p_FirstSeen and ResultType == "0"
+    | where UserPrincipalName in (TargetedUsers)
+    | summarize KnownCountries = make_set(tostring(LocationDetails.countryOrRegion), 50) by UserPrincipalName;
+// 3. Successful sign-ins AFTER the spray (not from the spray source) that look wrong for this user:
+//    a country they've never signed in from, or a hosting provider. A new IP alone is normal
+//    (mobile carriers, home broadband), so it isn't flagged on its own.
+let After = SigninLogs
+    | where TimeGenerated > p_FirstSeen and ResultType == "0"
+    | where UserPrincipalName in (TargetedUsers) and IPAddress !in (p_SourceIps)
+    | extend Country = tostring(LocationDetails.countryOrRegion)
+    | join kind=leftouter Baseline on UserPrincipalName
+    | where isnull(KnownCountries) or not(set_has_element(KnownCountries, Country))
+            or AutonomousSystemNumber in (HostingAsns)
+    | summarize SuspiciousSignInsAfter = count(),
+                SuspiciousSignInsDetail = make_set(strcat(IPAddress, " (", Country, ")"), 5)
+        by UserPrincipalName;
+// 4. MFA methods registered after the spray (persistence that survives a password reset)
+let Mfa = AuditLogs
+    | where TimeGenerated > p_FirstSeen and OperationName == "User registered security info"
+    | extend UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
+    | where UserPrincipalName in (TargetedUsers)
+    | summarize MfaRegisteredAfter = count() by UserPrincipalName;
+Targeted
+| join kind=leftouter After on UserPrincipalName
+| join kind=leftouter Mfa on UserPrincipalName
+| extend SuspiciousSignInsAfter = coalesce(SuspiciousSignInsAfter, 0), MfaRegisteredAfter = coalesce(MfaRegisteredAfter, 0),
+         SuspiciousSignInsDetail = iff(isnull(SuspiciousSignInsDetail), dynamic([]), SuspiciousSignInsDetail)
+| extend Outcome = case(SignedIn, "Signed in (compromised)",
+                        PasswordValid, "Password valid, MFA held",
+                        LockedOut, "Locked out",
+                        "Failed only")
+| extend Priority = case(SignedIn or MfaRegisteredAfter > 0 or SuspiciousSignInsAfter > 0, 1,
+                         PasswordValid, 2,
+                         LockedOut, 3,
+                         4)
+| project Priority, UserPrincipalName, Outcome, Attempts, ResultCodes, ClientApps, LegacyAuth,
+          SuspiciousSignInsAfter, SuspiciousSignInsDetail, MfaRegisteredAfter, FirstAttempt, LastAttempt
+| sort by Priority asc, UserPrincipalName asc

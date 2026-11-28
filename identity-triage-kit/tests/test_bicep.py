@@ -38,7 +38,10 @@ class Bicep(unittest.TestCase):
     def test_template_embeds_the_tested_sources(self):
         text = self.out.read_text(encoding="utf-8")
         probe = (ROOT / "enrichment" / "_capability_probe.kql").read_text(encoding="utf-8")
-        self.assertIn(json.dumps(probe)[1:-1][:200], text)      # same probe KQL the emulator runs
+        # Same probe KQL the emulator runs. Compare with LF line endings so a CRLF checkout can't
+        # fail this (the repo is LF via .gitattributes; Bicep embeds whatever is on disk).
+        embedded = text.replace("\\r\\n", "\\n")
+        self.assertIn(json.dumps(probe.replace("\r\n", "\n"))[1:-1][:200], embedded)
         rules = json.loads((ROOT / "infra" / "generated" / "analytic_rules.json").read_text(encoding="utf-8"))
         for r in rules:
             self.assertIn(r["properties"]["displayName"], text)

@@ -106,6 +106,12 @@ OAUTH_SIGNALS = {
 
 # --- Password spray -----------------------------------------------------------------------
 
+def _rows(f, name) -> list[dict]:
+    """A table-shaped enrichment result; anything malformed reads as 'no rows', never a crash."""
+    v = f["kql"].get(name)
+    return [r for r in v if isinstance(r, dict)] if isinstance(v, list) else []
+
+
 def _a(f, key, default=None):
     return f["alert"].get(key, default)
 
@@ -118,6 +124,8 @@ SPRAY_SIGNALS = {
     "password_accepted": lambda f, m: len(_a(f, "PasswordAcceptedUsers") or []) > 0,
     "legacy_auth_success": lambda f, m: (_a(f, "LegacyAuthSuccesses", 0) or 0) > 0,
     "candidate_mfa_registered": lambda f, m: (f["kql"].get("candidate_persistence", {}).get("MfaRegistrations") or 0) > 0,
+    "targeted_account_follow_on": lambda f, m: any((r.get("SuspiciousSignInsAfter") or 0) > 0 or (r.get("MfaRegisteredAfter") or 0) > 0
+                                                   for r in _rows(f, "per_account_triage")),
 }
 
 # --- Impossible travel --------------------------------------------------------------------

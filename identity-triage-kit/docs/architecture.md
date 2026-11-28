@@ -41,7 +41,7 @@ same Python the local CLI and the tests run.
 
 ```mermaid
 flowchart LR
-  GEN["synthetic/generate.py<br/>3 tenants + ground truth"] --> K[("Kusto emulator<br/>db per tenant = workspace per tenant")]
+  GEN["synthetic/generate.py<br/>2 tenants + ground truth"] --> K[("Kusto emulator<br/>db per tenant = workspace per tenant")]
   CLI["itk.triage<br/>(local Logic App)"] -- "itk.api.plan / score_alert" --> API["itk.api<br/>(same code as the Function)"]
   CLI -- "same KQL files" --> K
   CLI --> MG["Mock Graph<br/>(records write calls)"]

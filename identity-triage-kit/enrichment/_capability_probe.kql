@@ -1,7 +1,7 @@
 // Capability probe: what does this workspace actually ingest, and is Entra ID P2 risk data
 // populated? Returns ONE row, ONE column (a JSON bag), so a Logic App can json() it directly.
 // Used by the playbook (via Bicep loadTextContent) and by itk.runner.capabilities() locally.
-// `union isfuzzy=true` tolerates SigninLogs not existing (audit-only tenants).
+// `union isfuzzy=true` keeps the probe working even in a workspace without SigninLogs.
 let Tables = toscalar(Usage | where TimeGenerated > ago(7d) | summarize make_set(DataType));
 let RiskRows = toscalar(
     union isfuzzy=true

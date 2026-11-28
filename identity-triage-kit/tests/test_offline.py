@@ -40,7 +40,9 @@ class Generator(unittest.TestCase):
     def test_ingestion_differs_per_tenant(self):
         self.assertTrue((OUT / "tenant_a" / "MicrosoftGraphActivityLogs.jsonl").exists())
         self.assertFalse((OUT / "tenant_b" / "MicrosoftGraphActivityLogs.jsonl").exists())
-        self.assertFalse((OUT / "tenant_c" / "SigninLogs.jsonl").exists())
+        for t in ("tenant_a", "tenant_b"):   # baseline: every tenant ingests at least these
+            self.assertTrue((OUT / t / "SigninLogs.jsonl").exists(), t)
+            self.assertTrue((OUT / t / "AuditLogs.jsonl").exists(), t)
 
     def test_only_documentation_ips(self):
         doc = [ipaddress.ip_network(n) for n in
