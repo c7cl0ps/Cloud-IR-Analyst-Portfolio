@@ -1,0 +1,15 @@
+// [ITK] OAuth consent to application (naive)
+// GENERATED from naive.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
+// Runs every 1h over the last 1h in Sentinel.
+// MITRE: T1528
+
+let lookback = 1h;
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName == "Consent to application"
+| extend AppDisplayName = tostring(TargetResources[0].displayName),
+         UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
+| mv-apply d = AdditionalDetails on (
+    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+| extend AppId = tostring(Details.AppId)
+| project TimeGenerated, UserPrincipalName, AppDisplayName, AppId, CorrelationId

@@ -101,12 +101,26 @@ def build_navigator() -> dict:
             "legendItems": [{"label": "Covered", "color": "#2e7d32"}, {"label": "Mapped only", "color": "#bdbdbd"}]}
 
 
+def build_kql_copies() -> dict[Path, str]:
+    """Readable .kql next to each rule YAML (GitHub shows these directly). Generated, never edited."""
+    out = {}
+    for p in sorted(ROOT.glob("detections/*/*.yaml")):
+        doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+        header = (f"// {doc['name']}\n"
+                  f"// GENERATED from {p.name} by tools/build_sentinel.py. Edit the YAML, not this file.\n"
+                  f"// Runs every {doc['queryFrequency']} over the last {doc['queryPeriod']} in Sentinel.\n"
+                  f"// MITRE: {', '.join(doc.get('relevantTechniques', []))}\n\n")
+        out[p.with_suffix(".kql")] = header + doc["query"].rstrip() + "\n"
+    return out
+
+
 def outputs() -> dict[Path, str]:
     return {
         GEN / "analytic_rules.json": json.dumps(build_rules(), indent=2) + "\n",
         ROOT / "watchlists" / "network_classification.csv": build_network_csv(),
         ROOT / "watchlists" / "approved_apps.csv": APPROVED_APPS_CSV,
         ROOT / "docs" / "attack-navigator-layer.json": json.dumps(build_navigator(), indent=2) + "\n",
+        **build_kql_copies(),
     }
 
 

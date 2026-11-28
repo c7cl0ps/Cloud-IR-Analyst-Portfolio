@@ -1,0 +1,38 @@
+// [ITK] OAuth consent with high-risk scopes or admin consent
+// GENERATED from tuned.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
+// Runs every 1h over the last 1h in Sentinel.
+// MITRE: T1528, T1098
+
+let lookback = 1h;
+// Delegated scopes that give mailbox, file or directory-write access. Case matters for
+// set_intersect(); Graph scope names are emitted in this canonical case.
+let HighRiskScopes = dynamic([
+    "Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite",
+    "Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All",
+    "Sites.FullControl.All", "Directory.ReadWrite.All", "User.ReadWrite.All",
+    "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All",
+    "RoleManagement.ReadWrite.Directory", "EWS.AccessAsUser.All", "full_access_as_user",
+    "Contacts.ReadWrite", "Notes.ReadWrite.All", "Chat.Read", "ChannelMessage.Read.All"]);
+let ApprovedApps = _GetWatchlist('ApprovedApps') | project AppId = tostring(SearchKey);
+AuditLogs
+| where TimeGenerated > ago(lookback)
+| where OperationName == "Consent to application" and Result =~ "success"
+| extend Target = TargetResources[0]
+| extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
+// modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
+// read properties by name instead of relying on array position.
+| mv-apply p = Target.modifiedProperties on (
+    summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
+| mv-apply d = AdditionalDetails on (
+    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+| extend AppId = tostring(Details.AppId),
+         IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
+         Permissions = tostring(Props["ConsentAction.Permissions"])
+| extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
+| extend HighRiskScopesGranted = set_intersect(Scopes, HighRiskScopes)
+| where array_length(HighRiskScopesGranted) > 0 or IsAdminConsent
+| join kind=leftanti ApprovedApps on AppId
+| extend UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName),
+         InitiatorIp = tostring(InitiatedBy.user.ipAddress)
+| project TimeGenerated, UserPrincipalName, InitiatorIp, AppDisplayName, AppId, SpObjectId,
+          IsAdminConsent, Scopes, HighRiskScopesGranted, CorrelationId

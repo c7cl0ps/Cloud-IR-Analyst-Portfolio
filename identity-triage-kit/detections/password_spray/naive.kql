@@ -1,0 +1,11 @@
+// [ITK] Password spray (naive per-IP failure count)
+// GENERATED from naive.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
+// Runs every 1h over the last 1h in Sentinel.
+// MITRE: T1110.003
+
+let lookback = 1h;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "50126"
+| summarize Failures = count(), Users = dcount(UserPrincipalName) by IPAddress, bin(TimeGenerated, 1h)
+| where Failures >= 10

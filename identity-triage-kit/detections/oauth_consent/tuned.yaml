@@ -1,12 +1,18 @@
-# Tuned rule. The query here is the single source of truth: Sentinel deploys it and
-# itk.rules runs it locally (overriding only the `let lookback` line).
+# Tuned rule. Three changes from the naive version, each fixing a real failure mode:
+#  1. Alert only on consents that matter: high-risk delegated scopes (mailbox, files, directory
+#     write) or admin consent. Low-scope consents to everyday apps were most of the noise.
+#  2. Exclude apps on the tenant's ApprovedApps watchlist, so signed-off apps stop re-alerting.
+#  3. Read the consent's scopes and admin flag by name from modifiedProperties, not by array
+#     position, so a schema reorder can't silently break the rule.
+# Single source of truth: Sentinel deploys this query and itk.runner replays it locally,
+# overriding only the `let lookback` line.
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000002
 name: "[ITK] OAuth consent with high-risk scopes or admin consent"
 description: |
   Successful consent that grants high-risk delegated scopes (mail, files, directory write) or
   is an admin consent (tenant-wide blast radius). Apps on the tenant's ApprovedApps watchlist
   are excluded. Publisher verification, reply URLs and post-consent activity aren't in
-  AuditLogs. The OAuthConsent-Triage playbook adds those.
+  AuditLogs. The ITK-Triage playbook adds those.
 severity: Medium
 status: Available
 kind: Scheduled

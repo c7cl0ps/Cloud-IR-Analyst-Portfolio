@@ -1,0 +1,40 @@
+// [ITK] Password spray: distinct users per source / ASN cluster
+// GENERATED from tuned.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
+// Runs every 1h over the last 1d in Sentinel.
+// MITRE: T1110.003, T1078.004
+
+let lookback = 1d;
+let MinUsers = 10;
+let FailureCodes = dynamic(["50126", "50053", "50055", "50056"]);
+let PasswordOkCodes = dynamic(["0", "50074", "50076", "50079", "50072"]);
+let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange ActiveSync",
+                             "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
+let Nets = _GetWatchlist('NetworkClassification')
+    | project Asn = toint(SearchKey), NetworkType = tostring(WatchlistItem.NetworkType);
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
+| extend OnTrustedNetwork = tostring(NetworkLocationDetails) has "namedNetwork"
+| extend SourceKey = iff(NetworkType == "hosting", strcat("AS", AutonomousSystemNumber), IPAddress)
+| summarize
+    FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+    DistinctUsersFailed = dcountif(UserPrincipalName, ResultType in (FailureCodes)),
+    Failures = countif(ResultType in (FailureCodes)),
+    Successes = countif(ResultType == "0"),
+    Lockouts = countif(ResultType == "50053"),
+    PasswordAcceptedUsers = make_set_if(UserPrincipalName, ResultType in (PasswordOkCodes), 50),
+    LegacyAuthSuccesses = countif(ResultType == "0" and ClientAppUsed in (LegacyClients)),
+    SourceIps = make_set(IPAddress, 50), DistinctIps = dcount(IPAddress),
+    UserAgents = make_set(UserAgent, 10), ClientApps = make_set(ClientAppUsed, 10),
+    OnTrustedNetwork = max(toint(OnTrustedNetwork)),
+    AutonomousSystemNumber = take_any(AutonomousSystemNumber), NetworkType = take_any(NetworkType)
+    by SourceKey
+| where DistinctUsersFailed >= MinUsers
+| extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
+| where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
+// On a trusted network, accounts that sign in normally aren't "compromised by spray".
+| extend PasswordAcceptedUsers = iff(OnTrustedNetwork == 1, dynamic([]), PasswordAcceptedUsers)
+| extend IPAddress = tostring(SourceIps[0])
+| project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
+          NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,
+          LegacyAuthSuccesses, UserAgents, ClientApps

@@ -1,0 +1,18 @@
+// [ITK] Impossible travel (naive speed check)
+// GENERATED from naive.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
+// Runs every 1h over the last 1d in Sentinel.
+// MITRE: T1078.004
+
+let lookback = 1d;
+SigninLogs
+| where TimeGenerated > ago(lookback)
+| where ResultType == "0"
+| extend Lat = toreal(LocationDetails.geoCoordinates.latitude), Lon = toreal(LocationDetails.geoCoordinates.longitude)
+| sort by UserPrincipalName asc, TimeGenerated asc
+| extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevLat = prev(Lat), PrevLon = prev(Lon)
+| where UserPrincipalName == PrevUser
+| extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0,
+         Hours = max_of(datetime_diff('second', TimeGenerated, PrevTime) / 3600.0, 1.0 / 60)
+| extend Kmh = round(Km / Hours)
+| where Km > 100 and Kmh > 500
+| project TimeGenerated, UserPrincipalName, IPAddress, Km = round(Km), Kmh
