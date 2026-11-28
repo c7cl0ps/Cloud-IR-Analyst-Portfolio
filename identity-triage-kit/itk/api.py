@@ -41,7 +41,10 @@ def plan(detection: str, alert: dict, probe_tables, source_refs: list[str]) -> d
             if missing:
                 skipped.append({"enrichment": e.name, "missing": missing})
                 continue
-        queries.append({"name": e.name, "scope": e.scope, "kql": e.render(values, source_refs)})
+        kql = e.render(values, source_refs)
+        # kqlPacked returns one JSON column, so the Logic App can json() it without indexing columns.
+        queries.append({"name": e.name, "scope": e.scope, "kql": kql,
+                        "kqlPacked": kql.rstrip().rstrip(";") + "\n| project Row = pack_all()"})
     return {"queries": queries, "skipped": skipped}
 
 
@@ -56,6 +59,12 @@ def score_alert(detection: str, alert: dict, kql_results: dict, probe_tables, ri
     facts = {"alert": alert, "graph": {"sp": graph_sp}, "kql": kql_results,
              "now": now or datetime.now(timezone.utc).isoformat()}
     sr = score(d["model"], facts, avail, allow_auto_contain and d["can_contain"])
+    # A query that FAILED (throttling, schema drift) looks identical to "ran, found nothing".
+    # So any failure caps the outcome: never auto-benign, never auto-contain.
+    if any(x.get("error") for x in skipped):
+        if sr.verdict == "likely_benign":
+            sr.verdict = "review_low_visibility"
+        sr.auto_contain_eligible = False
     s = sr.to_dict()
     recs = recommendations(d["model"], sr, alert)
     return {"detection": detection, "score": s, "recommendations": recs, "skipped": skipped,

@@ -52,6 +52,18 @@ class Handlers(unittest.TestCase):
         self.assertEqual(json.loads(out["cardJson"])["type"], "AdaptiveCard")
         self.assertEqual([s["method"] for s in out["containPlan"]], ["PATCH", "DELETE", "POST"])
 
+    def test_failed_enrichment_can_never_auto_benign(self):
+        alert = normalize_alert("oauth_consent", {**OAUTH_DETAILS, "Scopes": ['["User.Read"]'],
+                                                  "HighRiskScopes": ["[]"]})
+        sp = {"replyUrls": [], "verifiedPublisher": {"verifiedPublisherId": "x"}}
+        base = {"detection": "oauth_consent", "alert": alert, "probeTables": ["AuditLogs"], "graphSp": sp,
+                "kqlResults": {"cross_tenant_prevalence": {"MsspTenantsWithApp": 5}}}
+        ok = handle_score(base)["score"]["verdict"]
+        failed = handle_score({**base, "skipped": [{"enrichment": "tenant_prevalence", "missing": [],
+                                                    "error": "HTTP 429"}]})["score"]["verdict"]
+        self.assertNotEqual(failed, "likely_benign")
+        self.assertEqual(failed, "review_low_visibility" if ok == "likely_benign" else ok)
+
     def test_recommend_only_detections_never_get_a_contain_plan(self):
         self.assertEqual(contain_plan("password_spray", {}, [{"id": "g"}]), [])
 

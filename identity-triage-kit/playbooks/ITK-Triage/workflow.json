@@ -1,0 +1,392 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": { "type": "Object", "defaultValue": {} },
+    "detection": { "type": "String", "metadata": { "description": "oauth_consent | password_spray | impossible_travel" } },
+    "functionBaseUrl": { "type": "String" },
+    "functionKey": { "type": "SecureString" },
+    "msspWorkspaceId": { "type": "String" },
+    "keyVaultName": { "type": "String" },
+    "evidenceContainerUrl": { "type": "String" },
+    "teamsGroupId": { "type": "String" },
+    "teamsChannelId": { "type": "String" },
+    "q_capability_probe": { "type": "String" },
+    "q_tenant_config": { "type": "String" }
+  },
+  "triggers": {
+    "Microsoft_Sentinel_incident": {
+      "type": "ApiConnectionWebhook",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+        "body": { "callback_url": "@{listCallbackUrl()}" },
+        "path": "/incident-creation"
+      }
+    }
+  },
+  "actions": {
+    "Init_state": {
+      "type": "InitializeVariable",
+      "description": "kqlResults collects one summary row per enrichment; skipped records anything we couldn't check",
+      "inputs": { "variables": [
+        { "name": "kqlResults", "type": "object", "value": {} },
+        { "name": "skipped", "type": "array", "value": [] },
+        { "name": "graphSp", "type": "object", "value": {} },
+        { "name": "graphGrants", "type": "array", "value": [] },
+        { "name": "decision", "type": "string", "value": "none" }
+      ] }
+    },
+    "Custom_details": {
+      "runAfter": { "Init_state": [ "Succeeded" ] },
+      "type": "Compose",
+      "description": "The tuned rule puts every field triage needs into customDetails, so no re-query is needed",
+      "inputs": "@json(first(triggerBody()?['object']?['properties']?['Alerts'])?['properties']?['additionalData']?['Custom Details'])"
+    },
+    "Get_tenant_config": {
+      "runAfter": { "Custom_details": [ "Succeeded" ] },
+      "type": "Http",
+      "description": "TenantConfig watchlist in the MSSP workspace. No hardcoded tenant IDs anywhere.",
+      "inputs": {
+        "method": "POST",
+        "uri": "https://api.loganalytics.io/v1/workspaces/@{parameters('msspWorkspaceId')}/query",
+        "body": { "query": "@{concat('let p_WorkspaceName = \"', triggerBody()?['workspaceInfo']?['WorkspaceName'], '\";', decodeUriComponent('%0A'), parameters('q_tenant_config'))}" },
+        "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
+      }
+    },
+    "Cfg": {
+      "runAfter": { "Get_tenant_config": [ "Succeeded" ] },
+      "type": "Compose",
+      "inputs": "@json(string(body('Get_tenant_config')?['tables']?[0]?['rows']?[0]?[0]))"
+    },
+    "Capability_probe": {
+      "runAfter": { "Cfg": [ "Succeeded" ] },
+      "type": "Http",
+      "description": "What does this customer ingest, and is P2 risk data populated? Lighthouse-delegated Log Analytics Reader.",
+      "inputs": {
+        "method": "POST",
+        "uri": "https://api.loganalytics.io/v1/workspaces/@{triggerBody()?['workspaceId']}/query",
+        "body": { "query": "@parameters('q_capability_probe')" },
+        "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
+      }
+    },
+    "Probe": {
+      "runAfter": { "Capability_probe": [ "Succeeded" ] },
+      "type": "Compose",
+      "inputs": "@json(string(body('Capability_probe')?['tables']?[0]?['rows']?[0]?[0]))"
+    },
+    "If_graph_lookup": {
+      "runAfter": { "Probe": [ "Succeeded" ] },
+      "type": "If",
+      "description": "Only OAuth consent needs Graph. Uses the MSSP multi-tenant app the customer consented to (cert in Key Vault).",
+      "expression": { "and": [ { "equals": [ "@parameters('detection')", "oauth_consent" ] } ] },
+      "actions": {
+        "Get_graph_cert": {
+          "type": "Http",
+          "inputs": {
+            "method": "GET",
+            "uri": "https://@{parameters('keyVaultName')}.vault.azure.net/secrets/@{outputs('Cfg')?['KeyVaultCertName']}?api-version=7.4",
+            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://vault.azure.net" }
+          },
+          "runtimeConfiguration": { "secureData": { "properties": [ "outputs" ] } }
+        },
+        "Get_service_principal": {
+          "runAfter": { "Get_graph_cert": [ "Succeeded" ] },
+          "type": "Http",
+          "inputs": {
+            "method": "GET",
+            "uri": "https://graph.microsoft.com/v1.0/servicePrincipals/@{outputs('Custom_details')?['SpObjectId'][0]}?$select=id,appId,displayName,appOwnerOrganizationId,verifiedPublisher,replyUrls,accountEnabled,createdDateTime",
+            "authentication": {
+              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
+              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
+              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
+            }
+          }
+        },
+        "Get_grants": {
+          "runAfter": { "Get_service_principal": [ "Succeeded" ] },
+          "type": "Http",
+          "inputs": {
+            "method": "GET",
+            "uri": "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?$filter=clientId eq '@{outputs('Custom_details')?['SpObjectId'][0]}'",
+            "authentication": {
+              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
+              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
+              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
+            }
+          }
+        },
+        "Set_graphSp": {
+          "runAfter": { "Get_grants": [ "Succeeded" ] },
+          "type": "SetVariable",
+          "inputs": { "name": "graphSp", "value": "@body('Get_service_principal')" }
+        },
+        "Set_graphGrants": {
+          "runAfter": { "Set_graphSp": [ "Succeeded" ] },
+          "type": "SetVariable",
+          "inputs": { "name": "graphGrants", "value": "@body('Get_grants')?['value']" }
+        }
+      },
+      "else": { "actions": {} }
+    },
+    "Plan": {
+      "runAfter": { "If_graph_lookup": [ "Succeeded", "Failed" ] },
+      "type": "Http",
+      "description": "Function decides which enrichment KQL to run for what this tenant ingests (itk.api.plan)",
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/plan",
+        "headers": { "x-functions-key": "@parameters('functionKey')" },
+        "body": {
+          "detection": "@parameters('detection')",
+          "customDetails": "@outputs('Custom_details')",
+          "probeTables": "@outputs('Probe')?['tables']",
+          "workspaceIds": "@outputs('Cfg')?['AllWorkspaceIds']"
+        }
+      },
+      "runtimeConfiguration": { "secureData": { "properties": [ "inputs" ] } }
+    },
+    "For_each_query": {
+      "runAfter": { "Plan": [ "Succeeded" ] },
+      "type": "Foreach",
+      "foreach": "@body('Plan')?['queries']",
+      "runtimeConfiguration": { "concurrency": { "repetitions": 1 } },
+      "actions": {
+        "Run_query": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "https://api.loganalytics.io/v1/workspaces/@{if(equals(items('For_each_query')?['scope'], 'mssp'), parameters('msspWorkspaceId'), triggerBody()?['workspaceId'])}/query",
+            "body": { "query": "@items('For_each_query')?['kqlPacked']" },
+            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
+          }
+        },
+        "Merge_result": {
+          "runAfter": { "Run_query": [ "Succeeded" ] },
+          "type": "Compose",
+          "inputs": "@setProperty(variables('kqlResults'), items('For_each_query')?['name'], if(empty(body('Run_query')?['tables']?[0]?['rows']), json('{}'), json(string(body('Run_query')?['tables']?[0]?['rows']?[0]?[0]))))"
+        },
+        "Set_kqlResults": {
+          "runAfter": { "Merge_result": [ "Succeeded" ] },
+          "type": "SetVariable",
+          "description": "Logic Apps can't self-reference a variable in SetVariable, hence Compose first",
+          "inputs": { "name": "kqlResults", "value": "@outputs('Merge_result')" }
+        },
+        "Record_failure": {
+          "runAfter": { "Run_query": [ "Failed", "TimedOut" ] },
+          "type": "AppendToArrayVariable",
+          "description": "A failed query is NOT 'nothing found'. The Function caps the verdict when it sees this.",
+          "inputs": { "name": "skipped", "value": {
+            "enrichment": "@items('For_each_query')?['name']", "missing": [],
+            "error": "@{outputs('Run_query')?['statusCode']}" } }
+        }
+      }
+    },
+    "Score": {
+      "runAfter": { "For_each_query": [ "Succeeded", "Failed" ] },
+      "type": "Http",
+      "description": "itk.api.score_alert: risk, confidence, verdict, card, recommendations, ordered containment plan",
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/score",
+        "headers": { "x-functions-key": "@parameters('functionKey')" },
+        "body": {
+          "detection": "@parameters('detection')",
+          "alert": "@body('Plan')?['alert']",
+          "kqlResults": "@variables('kqlResults')",
+          "probeTables": "@outputs('Probe')?['tables']",
+          "riskPopulated": "@outputs('Probe')?['riskPopulated']",
+          "graphSp": "@if(empty(variables('graphSp')), null, variables('graphSp'))",
+          "graphGrants": "@variables('graphGrants')",
+          "skipped": "@union(body('Plan')?['skipped'], variables('skipped'))",
+          "allowAutoContain": "@equals(toLower(string(outputs('Cfg')?['AllowAutoContain'])), 'true')",
+          "tenantDisplay": "@{outputs('Cfg')?['DisplayName']}",
+          "incident": "@{triggerBody()?['object']?['properties']?['incidentNumber']}"
+        }
+      },
+      "runtimeConfiguration": { "secureData": { "properties": [ "inputs" ] } }
+    },
+    "Comment_triage": {
+      "runAfter": { "Score": [ "Succeeded" ] },
+      "type": "ApiConnection",
+      "description": "Triage summary on the incident, whatever happens next",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+        "method": "post", "path": "/Incidents/Comment",
+        "body": {
+          "incidentArmId": "@triggerBody()?['object']?['id']",
+          "message": "<p><b>Identity Triage Kit</b>: risk @{body('Score')?['score']?['risk']}, confidence @{mul(body('Score')?['score']?['confidence'], 100)}%, verdict <b>@{body('Score')?['score']?['verdict']}</b></p><p>Couldn't check: @{join(body('Score')?['blindSpots'], ', ')}</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p>"
+        }
+      }
+    },
+    "If_auto_contain": {
+      "runAfter": { "Comment_triage": [ "Succeeded" ] },
+      "type": "If",
+      "description": "Auto-contain only if the tenant opted in AND risk/confidence clear the model's bar. Default: a human decides.",
+      "expression": { "and": [ { "equals": [ "@body('Score')?['score']?['auto_contain_eligible']", true ] } ] },
+      "actions": {
+        "Decide_auto": { "type": "SetVariable", "inputs": { "name": "decision", "value": "contain" } }
+      },
+      "else": { "actions": {
+        "Post_card_and_wait": {
+          "type": "ApiConnectionWebhook",
+          "description": "VALIDATE IN TRIAL: Teams 'Post adaptive card and wait for a response'. Fallback: Office 365 'Send approval email'.",
+          "inputs": {
+            "host": { "connection": { "name": "@parameters('$connections')['teams']['connectionId']" } },
+            "path": "/v1.0/teams/conversation/gatherinput/poster/@{encodeURIComponent('Flow bot')}/location/@{encodeURIComponent('Channel')}/$subscriptions",
+            "body": {
+              "body": {
+                "messageBody": "@{body('Score')?['cardJson']}",
+                "recipient": { "groupId": "@parameters('teamsGroupId')", "channelId": "@parameters('teamsChannelId')" },
+                "updateMessage": "Decision recorded on the incident.",
+                "shouldUpdateCard": true
+              },
+              "notificationUrl": "@{listCallbackUrl()}"
+            }
+          },
+          "limit": { "timeout": "PT4H" }
+        },
+        "Decide_human": {
+          "runAfter": { "Post_card_and_wait": [ "Succeeded" ] },
+          "type": "SetVariable",
+          "inputs": { "name": "decision", "value": "@{coalesce(body('Post_card_and_wait')?['data']?['decision'], 'none')}" }
+        },
+        "Decide_timeout": {
+          "runAfter": { "Post_card_and_wait": [ "TimedOut", "Failed" ] },
+          "type": "SetVariable",
+          "description": "No answer in 4h: escalate rather than silently leaving it",
+          "inputs": { "name": "decision", "value": "escalate" }
+        }
+      } }
+    },
+    "Act_on_decision": {
+      "runAfter": { "If_auto_contain": [ "Succeeded" ] },
+      "type": "Switch",
+      "expression": "@variables('decision')",
+      "cases": {
+        "Contain": {
+          "case": "contain",
+          "actions": {
+            "If_can_contain": {
+              "type": "If",
+              "description": "Needs: a detection that supports containment AND the customer consented to the containment app",
+              "expression": { "and": [
+                { "equals": [ "@body('Score')?['canContain']", true ] },
+                { "equals": [ "@toLower(string(outputs('Cfg')?['ContainmentAppConsented']))", "true" ] } ] },
+              "actions": {
+                "Evidence_snapshot": {
+                  "type": "Http",
+                  "description": "STEP 0, before anything destructive: write the evidence blob (versioned container; use an immutability policy in production)",
+                  "inputs": {
+                    "method": "PUT",
+                    "uri": "@{parameters('evidenceContainerUrl')}/incident-@{triggerBody()?['object']?['properties']?['incidentNumber']}/@{utcNow('yyyyMMddTHHmmssZ')}-snapshot.json",
+                    "headers": { "x-ms-blob-type": "BlockBlob", "x-ms-version": "2023-11-03", "Content-Type": "application/json" },
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "capturedUtc": "@utcNow()",
+                      "alert": "@body('Plan')?['alert']",
+                      "servicePrincipal": "@variables('graphSp')",
+                      "grants": "@variables('graphGrants')",
+                      "enrichment": "@variables('kqlResults')",
+                      "score": "@body('Score')?['score']",
+                      "containPlan": "@body('Score')?['containPlan']"
+                    },
+                    "authentication": { "type": "ManagedServiceIdentity", "audience": "https://storage.azure.com/" }
+                  }
+                },
+                "Run_contain_plan": {
+                  "runAfter": { "Evidence_snapshot": [ "Succeeded" ] },
+                  "type": "Foreach",
+                  "description": "Disable SP -> delete grants -> revoke sessions, in the order the Function returned",
+                  "foreach": "@body('Score')?['containPlan']",
+                  "runtimeConfiguration": { "concurrency": { "repetitions": 1 } },
+                  "actions": {
+                    "Graph_call": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "@{items('Run_contain_plan')?['method']}",
+                        "uri": "https://graph.microsoft.com@{items('Run_contain_plan')?['uri']}",
+                        "body": "@items('Run_contain_plan')?['body']",
+                        "authentication": {
+                          "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
+                          "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
+                          "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
+                        }
+                      }
+                    }
+                  }
+                },
+                "Comment_contained": {
+                  "runAfter": { "Run_contain_plan": [ "Succeeded", "Failed" ] },
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                    "method": "post", "path": "/Incidents/Comment",
+                    "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "<p><b>Contained</b> (@{length(body('Score')?['containPlan'])} Graph calls, status: @{actions('Run_contain_plan')?['status']}). Evidence written before containment. Existing access tokens remain valid until expiry (~60-90 min).</p>" }
+                  }
+                }
+              },
+              "else": { "actions": {
+                "Comment_recommend_only": {
+                  "type": "ApiConnection",
+                  "description": "Graceful degradation: no containment consent -> hand the exact steps to a human",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                    "method": "post", "path": "/Incidents/Comment",
+                    "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "<p><b>Contain approved, but automated containment isn't available for this tenant/detection.</b> Hand these steps to the customer's admin:</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p><pre>@{string(body('Score')?['containPlan'])}</pre>" }
+                  }
+                }
+              } }
+            }
+          }
+        },
+        "Benign": {
+          "case": "benign",
+          "actions": {
+            "Close_benign": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                "method": "put", "path": "/Incidents",
+                "body": { "incidentArmId": "@triggerBody()?['object']?['id']", "status": "Closed",
+                          "classification": { "ClassificationAndReason": "BenignPositive - SuspiciousButExpected",
+                                              "ClassificationReasonText": "Closed by analyst from the ITK triage card" } }
+              }
+            }
+          }
+        },
+        "Escalate": {
+          "case": "escalate",
+          "actions": {
+            "Raise_severity": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                "method": "put", "path": "/Incidents",
+                "body": { "incidentArmId": "@triggerBody()?['object']?['id']", "severity": "High",
+                          "tagsToAdd": { "TagsToAdd": [ { "Tag": "ITK-Escalated" } ] } }
+              }
+            }
+          }
+        },
+        "Approve": {
+          "case": "approve",
+          "actions": {
+            "Comment_approved": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                "method": "post", "path": "/Incidents/Comment",
+                "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
+                          "message": "<p><b>Response approved by analyst.</b> Steps:</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p>" }
+              }
+            }
+          }
+        }
+      },
+      "default": { "actions": {} }
+    }
+  },
+  "outputs": {}
+}

@@ -87,5 +87,27 @@ class SentinelRoundTrip(unittest.TestCase):
         self.assertEqual(checked, 8)   # tenants A+B: oauth 3, spray 2, travel 3
 
 
+@unittest.skipUnless(K.ping(), "Kusto emulator not running")
+class PackedQueries(unittest.TestCase):
+    """The Logic App runs kqlPacked (one JSON column). It must return the same data as kql."""
+
+    def test_packed_equals_plain(self):
+        import re
+
+        from itk.api import plan
+        from itk.detections import DETECTIONS
+        from itk.runner import Rule, capabilities, local_refs, run_rule
+
+        def norm(row):  # pack_all() writes 7 fractional digits; compare timestamps by value
+            return {k: re.sub(r"(\.\d+)?Z$", "Z", v) if isinstance(v, str) else v for k, v in row.items()}
+
+        caps = capabilities(K, "tenant_a")
+        for det, d in DETECTIONS.items():
+            row = run_rule(K, "tenant_a", Rule.load(d["rule"]), caps, "8d")[0]
+            for q in plan(det, row, caps, local_refs(["tenant_a", "tenant_b", "tenant_c"]))["queries"]:
+                a, b = K.query("tenant_a", q["kql"]), K.query("tenant_a", q["kqlPacked"])
+                self.assertEqual(norm(a[0]) if a else {}, norm(b[0]["Row"]) if b else {}, (det, q["name"]))
+
+
 if __name__ == "__main__":
     unittest.main()

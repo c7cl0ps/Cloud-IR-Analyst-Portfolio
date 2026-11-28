@@ -102,6 +102,9 @@ def handle_score(body: dict) -> dict:
                     bool(body.get("riskPopulated")), body.get("graphSp"), body.get("skipped"),
                     bool(body.get("allowAutoContain")), body.get("tenantDisplay", ""), body.get("incident", ""))
     r.pop("facts", None)
+    r["canContain"] = r.pop("can_contain")   # HTTP API is camelCase throughout (caught by tests/test_playbook.py)
     r["cardJson"] = json.dumps(r["card"])   # Teams connector wants the card as a string
+    r["blindSpots"] = sorted({m for u in r["score"]["unavailable"] for m in u["missing"]}
+                             | {f"{s['enrichment']} (failed)" for s in r["skipped"] if s.get("error")}) or ["none"]
     r["containPlan"] = contain_plan(body["detection"], body["alert"], body.get("graphGrants"))
     return r

@@ -1,0 +1,9 @@
+// This tenant's TenantConfig row (MSSP workspace), plus every workspace ID for the
+// cross-tenant union. One row, one JSON column, so the Logic App can json() it.
+// params: p_WorkspaceName:string   (the Logic App prepends: let p_WorkspaceName = "...";)
+let All = _GetWatchlist('TenantConfig') | extend W = WatchlistItem;
+let AllIds = toscalar(All | summarize make_list(tostring(W.WorkspaceId)));
+All
+| where tostring(W.WorkspaceName) == p_WorkspaceName
+| take 1
+| project Cfg = bag_merge(W, bag_pack("AllWorkspaceIds", AllIds))

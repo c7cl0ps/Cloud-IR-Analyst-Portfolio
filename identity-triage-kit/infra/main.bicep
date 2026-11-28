@@ -74,7 +74,7 @@ resource playbook 'Microsoft.Logic/workflows@2019-05-01' = {
   identity: { type: 'SystemAssigned' }
   properties: {
     state: 'Enabled'
-    definition: loadJsonContent('../playbooks/OAuthConsent-Triage/workflow.json')
+    definition: loadJsonContent('../playbooks/ITK-Triage/workflow.json')
     parameters: {
       '$connections': { value: { azuresentinel: {
         connectionId: sentinelConn.id

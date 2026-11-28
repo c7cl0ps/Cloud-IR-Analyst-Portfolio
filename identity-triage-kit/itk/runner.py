@@ -19,19 +19,17 @@ import yaml
 from . import ROOT
 from .kusto import Kusto
 
-CAPABILITY_PROBE = "Usage | where TimeGenerated > ago(7d) | distinct DataType"
-
-
-RISK_PROBE = ("SigninLogs | where TimeGenerated > ago(7d) "
-              "| summarize Populated = countif(RiskLevelDuringSignIn != 'hidden')")
+CAPABILITY_PROBE = (ROOT / "enrichment" / "_capability_probe.kql").read_text()
 
 
 def capabilities(k: Kusto, db: str) -> set[str]:
     """Tables present, plus feature capabilities that a table being present doesn't prove.
     Example: SigninLogs exists in every tenant with P1+, but risk fields are only populated
-    with Entra ID P2. Without this check you'd score "not risky" when the truth is "unknown"."""
-    caps = {r["DataType"] for r in k.query(db, CAPABILITY_PROBE)}
-    if "SigninLogs" in caps and k.query(db, RISK_PROBE)[0]["Populated"] > 0:
+    with Entra ID P2. Without this check you'd score "not risky" when the truth is "unknown".
+    Same .kql file the playbook runs."""
+    probe = k.query(db, CAPABILITY_PROBE)[0]["Probe"]
+    caps = set(probe["tables"])
+    if probe["riskPopulated"]:
         caps.add("IdentityProtection")
     return caps
 
