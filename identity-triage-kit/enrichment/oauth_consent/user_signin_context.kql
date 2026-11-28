@@ -9,8 +9,13 @@ let HostingAsns = _GetWatchlist('NetworkClassification')
 SigninLogs
 | where TimeGenerated between ((p_ConsentTime - 24h) .. p_ConsentTime)
 | where UserPrincipalName =~ p_Upn
-| summarize UserSignIns = count(),
+// "Signed in" means the password worked: success, or stopped at MFA (50074/50076).
+// Plain failures (50126) from hosting ASNs mean the user was *targeted* (e.g. by a spray).
+// That's useful context for the analyst, but it isn't evidence that the account was compromised.
+| extend PasswordAccepted = ResultType in ("0", "50074", "50076")
+| summarize UserSignIns = countif(ResultType == "0"),
             RiskySignIns = countif(RiskLevelDuringSignIn in ("medium", "high")),
             RiskDataAvailable = countif(RiskLevelDuringSignIn != "hidden") > 0,
-            HostingAsnSignIns = countif(AutonomousSystemNumber in (HostingAsns)),
+            HostingAsnSignIns = countif(PasswordAccepted and AutonomousSystemNumber in (HostingAsns)),
+            HostingAsnFailures = countif(not(PasswordAccepted) and AutonomousSystemNumber in (HostingAsns)),
             UserCountries = make_set(tostring(LocationDetails.countryOrRegion))

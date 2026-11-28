@@ -4,7 +4,12 @@
 > multi-tenant SOC: **OAuth consent to application**, **password spray** and **impossible
 > travel**. It is built to work when every tenant ingests different data.
 
-**Status:** 🚧 Phase 0, scaffold.
+**Status:** ✅ Phase 1, minimum demoable version: OAuth consent runs end-to-end locally.
+🚧 Password spray and impossible travel are next.
+
+**Headline (synthetic, 3 tenants):** OAuth consent alerts 22 → 4, false positives 19 → 1, every
+malicious consent still caught. The same app scores Contain in all three tenants, at 100% / 73% / 67%
+confidence, depending on what each tenant ingests.
 
 <!-- TODO Phase 3: 2-minute demo GIF/video link here -->
 

@@ -73,20 +73,20 @@ def run(k: Kusto) -> list[dict]:
 
 
 def render(rows: list[dict], markdown: bool) -> str:
-    head = ["Detection", "Tenant", "Naive alerts (FP)", "Tuned alerts (FP)", "Attacks caught naive / tuned",
-            "Est. analyst min naive → tuned+playbook"]
+    head = ["Detection", "Tenant", "Naive alerts (FP)", "Tuned alerts (FP)", "Attacks caught (naive)",
+            "Attacks caught (tuned)", "Est. analyst min: naive -> tuned+playbook"]
     out = []
     if markdown:
         out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         n, t = r["naive"], r["tuned"]
         if n is None:
-            cells = [r["detection"], r["tenant"], "n/a: required table not ingested", "", "", ""]
+            cells = [r["detection"], r["tenant"], "n/a: required table not ingested", "", "", "", ""]
         else:
             m = MINUTES_PER_ALERT[r["detection"]]
             cells = [r["detection"], r["tenant"], f"{n['alerts']} ({n['fp_alerts']})", f"{t['alerts']} ({t['fp_alerts']})",
-                     f"{n['attacks_caught']}/{n['attacks']} / {t['attacks_caught']}/{t['attacks']}",
-                     f"{n['alerts'] * m['manual']} → {t['alerts'] * m['with_playbook']}"]
+                     f"{n['attacks_caught']}/{n['attacks']}", f"{t['attacks_caught']}/{t['attacks']}",
+                     f"{n['alerts'] * m['manual']} -> {t['alerts'] * m['with_playbook']}"]
         out.append("| " + " | ".join(cells) + " |" if markdown else "  ".join(f"{c:<22}" for c in cells))
     if markdown:
         out.append("\n*Minutes are assumptions (see `MINUTES_PER_ALERT` in `itk/metrics.py`), not measurements.*")
