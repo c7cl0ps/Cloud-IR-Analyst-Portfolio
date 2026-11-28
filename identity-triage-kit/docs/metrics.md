@@ -21,14 +21,41 @@ All numbers come from the synthetic lab (`python -m itk.metrics`), scored agains
 | oauth_consent | tenant_a | 10 (9) | 2 (1) | 1/1 | 1/1 | 200 -> 10 |
 | oauth_consent | tenant_b | 7 (6) | 1 (0) | 1/1 | 1/1 | 140 -> 5 |
 | oauth_consent | tenant_c | 5 (4) | 1 (0) | 1/1 | 1/1 | 100 -> 5 |
+| password_spray | tenant_a | 2 (1) | 1 (0) | 1/1 | 1/1 | 50 -> 8 |
+| password_spray | tenant_b | 2 (2) | 1 (0) | 0/1 | 1/1 | 50 -> 8 |
+| password_spray | tenant_c | n/a: required table not ingested |  |  |  |  |
+| impossible_travel | tenant_a | 3 (2) | 1 (0) | 1/1 | 1/1 | 45 -> 5 |
+| impossible_travel | tenant_b | 5 (2) | 2 (0) | 2/2 | 2/2 | 75 -> 10 |
+| impossible_travel | tenant_c | n/a: required table not ingested |  |  |  |  |
 
 *Minutes are assumptions (see `MINUTES_PER_ALERT` in `itk/metrics.py`), not measurements.*
 
-**Reading it:** across the three tenants, alerts drop from 22 to 4 and false positives from 19 to 1,
-with every malicious consent still caught. The one remaining false positive (Mail Merge Helper in
-tenant A: verified publisher, but `Mail.Send`) is deliberate. The playbook scores it **Review (50)**,
-not Contain, so a human decides. That's the honest result to quote: the rule isn't perfect,
-and the triage layer handles what it lets through.
+### Totals (tenants where the rule can run)
+
+| Detection | Alerts naive → tuned | False positives naive → tuned | Attacks caught naive → tuned |
+|---|---|---|---|
+| OAuth consent | 22 → 4 | 19 → 1 | 3/3 → 3/3 |
+| Password spray | 4 → 2 | 3 → 0 | **1/2 → 2/2** |
+| Impossible travel | 8 → 3 | 4 → 0 | 3/3 → 3/3 |
+
+### Reading it
+
+- **OAuth consent:** the one remaining false positive (Mail Merge Helper in tenant A: verified
+  publisher, but `Mail.Send`) is deliberate. The playbook scores it **Review (50)**, not Contain,
+  so a human decides. The rule isn't perfect, and the triage layer handles what it lets through.
+- **Password spray, the recall win:** tuning didn't just cut noise, it **caught an attack the naive
+  rule missed**. The tenant B spray rotates through 6 IPs in one hosting ASN, at 3–4 attempts each,
+  so a per-IP threshold never trips. Clustering hosting sources by ASN does. The naive rule's
+  alerts in tenant B were both for a single service account with a stale password: a hygiene
+  ticket, not a spray.
+- **Impossible travel:** the naive rule flags a corporate VPN, a real flight (540 km/h) and a mobile
+  carrier geo-IP. It also double-counts each attack, flagging both the outbound and the return leg.
+  The tuned rule alerts on the anomalous leg only, and always on session replay.
+- **The same attack shows up in two rules.** The tenant B spray victim (`u015`, IMAP success from
+  Singapore) also triggers impossible travel. That's realistic: correlate on the account, and the
+  rule's `groupByEntities: [Account]` merges them into one incident.
+- **"n/a" is a result, not a gap.** Tenant C ingests only audit logs, so neither sign-in rule can
+  run there. The kit says so explicitly, instead of reporting "no spray detected".
 
 **Limitations:** the synthetic scenarios were written by the same person who wrote the rules,
 so these results are a regression test that the rules behave as designed, not proof that they

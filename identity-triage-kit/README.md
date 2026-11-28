@@ -4,12 +4,19 @@
 > multi-tenant SOC: **OAuth consent to application**, **password spray** and **impossible
 > travel**. It is built to work when every tenant ingests different data.
 
-**Status:** ✅ Phase 1, minimum demoable version: OAuth consent runs end-to-end locally.
-🚧 Password spray and impossible travel are next.
+**Status:** ✅ Phases 1–2: all three detections run end-to-end locally on the Kusto emulator.
+🚧 Phase 3 (Sentinel packaging) is next.
 
-**Headline (synthetic, 3 tenants):** OAuth consent alerts 22 → 4, false positives 19 → 1, every
-malicious consent still caught. The same app scores Contain in all three tenants, at 100% / 73% / 67%
-confidence, depending on what each tenant ingests.
+**Headline (synthetic, 3 tenants):**
+
+| | Alerts naive → tuned | False positives | Attacks caught |
+|---|---|---|---|
+| OAuth consent | 22 → 4 | 19 → 1 | 3/3 → 3/3 |
+| Password spray | 4 → 2 | 3 → 0 | **1/2 → 2/2** (catches the low-and-slow spray) |
+| Impossible travel | 8 → 3 | 4 → 0 | 3/3 → 3/3 |
+
+The same malicious OAuth app scores Contain in all three tenants, at 100% / 73% / 67% confidence,
+depending on what each tenant ingests.
 
 <!-- TODO Phase 3: 2-minute demo GIF/video link here -->
 
@@ -31,8 +38,8 @@ In a multi-tenant SOC these three alerts are high-volume, and they share two fai
 | | Naive | Tuned | Triage automation |
 |---|---|---|---|
 | OAuth consent | every consent | high-risk scopes / admin consent, minus approved apps | Publisher, reply URL, scopes, in-tenant and **cross-tenant** prevalence, SP sign-ins, Graph activity, user risk. Then **risk + confidence**, an approval card, and on Contain: evidence snapshot, disable SP, remove grants, revoke sessions |
-| Password spray | ≥10 failures per IP | distinct users per IP *or per ASN cluster*, minus trusted egress with a high success rate; flags `50074/50076` (password was right) and legacy-auth success | *Phase 2* |
-| Impossible travel | >500 km/h between sign-ins | >900 km/h, minus VPN / mobile / same compliant device; flags session reuse and post-login persistence | *Phase 2* |
+| Password spray | ≥10 failures per IP | distinct users per IP *or per ASN cluster*, minus trusted egress with a high success rate; flags `50074/50076` (password was right) and legacy-auth success | Persistence by the compromised candidates (MFA registration), then risk + confidence and a **recommend-only** card: reset + revoke for the named accounts, block the ASN, block legacy auth |
+| Impossible travel | >500 km/h between sign-ins | >900 km/h, minus VPN / mobile / same compliant device, anomalous leg only; **always** alerts on session replay | New country/ASN for the user, MFA registered within 4h, Entra ID Protection risk where licensed. Recommend-only card: revoke sessions (a reset alone doesn't kill a stolen cookie), remove the rogue MFA method |
 
 ## Results (synthetic lab, 3 fictional tenants)
 
@@ -49,14 +56,16 @@ See [docs/attack-mapping.md](docs/attack-mapping.md).
 
 ## Run it locally
 
-<!-- TODO Phase 1: verify these commands end-to-end -->
 ```powershell
 cd identity-triage-kit
 docker compose -f kusto/docker-compose.yml up -d     # Kusto emulator on :8080
 python -m itk.load                                    # generate synthetic tenants and load them
-python -m itk.triage oauth --dry-run                  # detect, enrich, score, card, plan containment
+python -m itk.triage oauth                            # detect, enrich, score, write approval cards
+python -m itk.triage oauth --decision contain         # + evidence snapshot and containment plan (dry run)
+python -m itk.triage spray                            # password spray (recommend-only cards)
+python -m itk.triage travel                           # impossible travel (recommend-only cards)
 python -m itk.metrics                                 # naive vs tuned against ground truth
-python -m unittest discover -s tests
+python -m unittest discover -s tests -t .              # 24 tests; 4 need the emulator
 ```
 
 ## Deploy to Microsoft Sentinel
