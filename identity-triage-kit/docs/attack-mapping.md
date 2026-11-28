@@ -14,4 +14,4 @@
 | Impossible travel / AiTM | Defense Evasion | T1550.004 Use Alternate Authentication Material: Web Session Cookie | SigninLogs | tuned travel rule (session-replay override) |
 | Post-compromise | Persistence | T1098.005 Account Manipulation: Device Registration *(MFA method)* | AuditLogs `User registered security info` | `enrichment/impossible_travel/post_login_persistence.kql`, `enrichment/password_spray/candidate_persistence.kql` |
 
-<!-- TODO Phase 3: export an ATT&CK Navigator layer to docs/attack-navigator-layer.json -->
+**Navigator layer:** [attack-navigator-layer.json](attack-navigator-layer.json), generated from this table by `tools/build_sentinel.py`. Open it at the ATT&CK Navigator site via *Open Existing Layer → Upload from local*. Green = detected or enriched; grey = mapped but out of scope.

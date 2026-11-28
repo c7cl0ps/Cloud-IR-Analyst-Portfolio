@@ -1,0 +1,106 @@
+{
+  "name": "Identity Triage Kit coverage",
+  "domain": "enterprise-attack",
+  "description": "Generated from docs/attack-mapping.md. Green = detected/enriched; grey = mapped, out of scope.",
+  "versions": {
+    "layer": "4.5",
+    "navigator": "5.1.0"
+  },
+  "techniques": [
+    {
+      "techniqueID": "T1078.004",
+      "score": 1,
+      "enabled": true,
+      "comment": "Password spray: tuned spray rule `PasswordAcceptedUsers`, `LegacyAuthSuccesses`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1098.003",
+      "score": 1,
+      "enabled": true,
+      "comment": "Consent phishing: tuned rule, `IsAdminConsent`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1098.005",
+      "score": 1,
+      "enabled": true,
+      "comment": "Post-compromise: `enrichment/impossible_travel/post_login_persistence.kql`, `enrichment/password_spray/candidate_persistence.kql`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1110.003",
+      "score": 1,
+      "enabled": true,
+      "comment": "Password spray: `detections/password_spray/tuned.yaml` (distinct users per source / ASN cluster)",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1114.002",
+      "score": 1,
+      "enabled": true,
+      "comment": "Consent phishing: `graph_activity.kql`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1528",
+      "score": 1,
+      "enabled": true,
+      "comment": "Consent phishing: `detections/oauth_consent/tuned.yaml`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1534",
+      "score": 1,
+      "enabled": true,
+      "comment": "Consent phishing: `graph_activity.kql`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1539",
+      "score": 1,
+      "enabled": true,
+      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1550.001",
+      "score": 1,
+      "enabled": true,
+      "comment": "Consent phishing: `enrichment/oauth_consent/sp_signins.kql`, `graph_activity.kql`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1550.004",
+      "score": 1,
+      "enabled": true,
+      "comment": "Impossible travel / AiTM: tuned travel rule (session-replay override)",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1557",
+      "score": 1,
+      "enabled": true,
+      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1566.002",
+      "score": 0,
+      "enabled": true,
+      "comment": "Consent phishing: n/a. The consent is the first log we get",
+      "color": "#bdbdbd"
+    }
+  ],
+  "showTacticRowBackground": true,
+  "legendItems": [
+    {
+      "label": "Covered",
+      "color": "#2e7d32"
+    },
+    {
+      "label": "Mapped only",
+      "color": "#bdbdbd"
+    }
+  ]
+}
