@@ -1,0 +1,41 @@
+# Three fictional tenants with deliberately different licensing and ingestion.
+# This is the whole point of the kit: detections and playbooks must cope with all three.
+tenants:
+  - key: tenant_a
+    tenant_id: 00000000-0000-4000-8000-00000000000a
+    display: "Tenant A (fictional; E5-style, full identity logging)"
+    domain: tenant-a.example
+    home: AKL
+    corp_ip: 203.0.113.10
+    home_ip_prefix: "203.0.113."
+    home_ip_range: [100, 149]
+    asn: 64510
+    users: 60
+    risk_data: true          # Entra ID P2: RiskLevelDuringSignIn is populated
+    tables: [SigninLogs, AuditLogs, AADServicePrincipalSignInLogs, MicrosoftGraphActivityLogs]
+
+  - key: tenant_b
+    tenant_id: 00000000-0000-4000-8000-00000000000b
+    display: "Tenant B (fictional; Business Premium-style, P1)"
+    domain: tenant-b.example
+    home: SYD
+    corp_ip: 192.0.2.10
+    home_ip_prefix: "192.0.2."
+    home_ip_range: [100, 199]
+    asn: 64520
+    users: 40
+    risk_data: false         # no P2: risk fields come back "hidden"
+    tables: [SigninLogs, AuditLogs]
+
+  - key: tenant_c
+    tenant_id: 00000000-0000-4000-8000-00000000000c
+    display: "Tenant C (fictional; audit logs only)"
+    domain: tenant-c.example
+    home: WLG
+    corp_ip: 203.0.113.30
+    home_ip_prefix: "203.0.113."
+    home_ip_range: [150, 199]
+    asn: 64511
+    users: 25
+    risk_data: false
+    tables: [AuditLogs]
