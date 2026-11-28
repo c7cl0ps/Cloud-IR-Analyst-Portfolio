@@ -2,7 +2,7 @@
 // "MSSP" role. In production the rules + watchlists go to each customer workspace (via
 // Lighthouse) and the playbooks, Function, Key Vault and TenantConfig live in the MSSP tenant.
 //
-// STATUS: written, not yet compiled or deployed (live-trial week).
+// STATUS: compiles + lints with zero warnings (Bicep 0.49.2; tests/test_bicep.py). Not yet deployed.
 //   python tools/build_sentinel.py            # regenerate rules/watchlists first
 //   az bicep build --file infra/main.bicep
 //   az group create -n rg-itk-lab -l australiaeast
@@ -164,6 +164,9 @@ resource sentinelConn 'Microsoft.Web/connections@2016-06-01' = {
   properties: {
     displayName: 'sentinel'
     api: { id: subscriptionResourceId('Microsoft.Web/locations/managedApis', location, 'azuresentinel') }
+    // Real property for managed-identity connections (used in Microsoft's Sentinel templates);
+    // missing from Bicep's type definitions, hence the suppression.
+    #disable-next-line BCP037
     parameterValueType: 'Alternative' // managed identity auth, no stored credentials
   }
 }
@@ -270,7 +273,7 @@ resource rbacLaw 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r,
   scope: law
   name: guid(law.id, r.id, roles.logAnalyticsReader)
   properties: {
-    principalId: playbook[i].identity.principalId
+    principalId: playbook[i]!.identity.principalId // same deployPlaybooks condition, so never null here
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.logAnalyticsReader)
   }
@@ -280,7 +283,7 @@ resource rbacResponder 'Microsoft.Authorization/roleAssignments@2022-04-01' = [f
   scope: law
   name: guid(law.id, r.id, roles.sentinelResponder)
   properties: {
-    principalId: playbook[i].identity.principalId
+    principalId: playbook[i]!.identity.principalId // same deployPlaybooks condition, so never null here
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.sentinelResponder)
   }
@@ -291,7 +294,7 @@ resource rbacKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, 
   scope: kv
   name: guid(kv.id, r.id, roles.keyVaultSecretsUser)
   properties: {
-    principalId: playbook[i].identity.principalId
+    principalId: playbook[i]!.identity.principalId // same deployPlaybooks condition, so never null here
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.keyVaultSecretsUser)
   }
@@ -301,7 +304,7 @@ resource rbacEvidence 'Microsoft.Authorization/roleAssignments@2022-04-01' = [fo
   scope: evidence
   name: guid(evidence.id, r.id, roles.storageBlobDataContributor)
   properties: {
-    principalId: playbook[i].identity.principalId
+    principalId: playbook[i]!.identity.principalId // same deployPlaybooks condition, so never null here
     principalType: 'ServicePrincipal'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.storageBlobDataContributor)
   }

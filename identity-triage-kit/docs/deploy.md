@@ -14,8 +14,9 @@ python tools/build_sentinel.py                # regenerate rules + watchlists
 python tools/build_function.py                # dist/function.zip
 ```
 
-Install Azure CLI and Bicep if you haven't already. `az bicep build --file infra/main.bicep`
-must compile cleanly before you spend any trial time.
+The Bicep CLI is installed (winget). `python -m unittest tests.test_bicep` compiles
+`infra/main.bicep` and fails on any warning, so run it before spending trial time. You'll
+still need the **Azure CLI** (`winget install Microsoft.AzureCLI`) for the deploy commands below.
 
 ## 1. Tenant and licences
 

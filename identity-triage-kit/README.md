@@ -5,8 +5,8 @@
 > travel**. It is built to work when every tenant ingests different data.
 
 **Status:** ✅ Phases 1–3 built: three detections run end-to-end locally on the Kusto emulator, and
-the Sentinel packaging (analytic rules, playbook, scoring Function, Bicep) is complete and
-statically tested. 🚧 Not yet deployed: that's the live-trial week ([runbook](docs/deploy.md)).
+the Sentinel packaging (analytic rules, playbook, scoring Function, Bicep) is complete,
+statically tested, and the Bicep compiles with zero warnings. 🚧 Not yet deployed: that's the live-trial week ([runbook](docs/deploy.md)).
 
 **Headline (synthetic, 3 tenants):**
 
@@ -66,7 +66,7 @@ python -m itk.triage oauth --decision contain         # + evidence snapshot and 
 python -m itk.triage spray                            # password spray (recommend-only cards)
 python -m itk.triage travel                           # impossible travel (recommend-only cards)
 python -m itk.metrics                                 # naive vs tuned against ground truth
-python -m unittest discover -s tests -t .              # 42 tests; 6 need the emulator
+python -m unittest discover -s tests -t .              # 44 tests; 6 need the emulator, 2 the Bicep CLI
 ```
 
 ## Deploy to Microsoft Sentinel
