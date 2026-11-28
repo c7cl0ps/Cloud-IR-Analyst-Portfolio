@@ -87,7 +87,9 @@ class Enrichment:
         return cls(path.stem, text, [t.strip() for t in req.group(1).split(",")] if req else [],
                    params, scope.group(1) if scope else "tenant")
 
-    def render(self, values: dict, all_tenant_dbs: list[str] | None = None) -> str:
+    def render(self, values: dict, source_refs: list[str] | None = None) -> str:
+        """source_refs expands __ALL_TENANTS_<Table>__: each ref is a table prefix such as
+        'database("tenant_a")' (emulator) or 'workspace("<workspace-id>")' (Sentinel)."""
         lets = []
         for pname, ptype in self.params:
             v = values[pname]
@@ -104,7 +106,7 @@ class Enrichment:
         if "__ALL_TENANTS_" in body:
             def expand(m):
                 table = m.group(1)
-                refs = ", ".join(f'database("{d}").{table}' for d in (all_tenant_dbs or []))
+                refs = ", ".join(f"{ref}.{table}" for ref in (source_refs or []))
                 return f"(union isfuzzy=true {refs})"
             body = re.sub(r"__ALL_TENANTS_(\w+)__", expand, body)
         return "\n".join(lets) + "\n" + body
@@ -114,18 +116,6 @@ def load_enrichments(detection: str) -> list[Enrichment]:
     return [Enrichment.load(p) for p in sorted((ROOT / "enrichment" / detection).glob("*.kql"))]
 
 
-def run_enrichments(k: Kusto, db: str, detection: str, values: dict, caps: set[str],
-                    all_tenant_dbs: list[str]) -> tuple[dict, list[dict]]:
-    """Returns ({name: summary_row}, [skipped: {name, missing}])."""
-    results, skipped = {}, []
-    for e in load_enrichments(detection):
-        if e.scope == "mssp":
-            rows = k.query(db, e.render(values, all_tenant_dbs))
-        else:
-            missing = [t for t in e.requires if t not in caps]
-            if missing:
-                skipped.append({"enrichment": e.name, "missing": missing})
-                continue
-            rows = k.query(db, e.render(values))
-        results[e.name] = rows[0] if rows else {}
-    return results, skipped
+def local_refs(dbs: list[str]) -> list[str]:
+    """Emulator equivalent of the Logic App's workspace("<id>") list."""
+    return [f'database("{d}")' for d in dbs]

@@ -156,7 +156,7 @@ class Packaging(unittest.TestCase):
 
     def test_cross_tenant_expansion(self):
         e = next(x for x in load_enrichments("oauth_consent") if x.name == "cross_tenant_prevalence")
-        q = e.render({"p_AppId": "abc"}, ["tenant_a", "tenant_b"])
+        q = e.render({"p_AppId": "abc"}, ['database("tenant_a")', 'database("tenant_b")'])
         self.assertIn('database("tenant_b").AuditLogs', q)
         self.assertIn('let p_AppId = "abc";', q)
 

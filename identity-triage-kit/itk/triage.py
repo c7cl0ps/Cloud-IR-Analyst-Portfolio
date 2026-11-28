@@ -1,4 +1,5 @@
-"""Local stand-in for the triage Logic Apps.
+"""Local stand-in for the triage Logic App. It does the same plumbing in the same order, and
+calls the same itk.api functions the Azure Function exposes.
 
     python -m itk.triage oauth                          # triage every tenant, write cards
     python -m itk.triage spray                          # password spray (recommend-only)
@@ -7,8 +8,8 @@
     python -m itk.triage oauth --decision contain       # plan containment (dry run) for contain-recommended
     python -m itk.triage oauth --decision contain --execute   # apply to the MOCK Graph
 
-Flow per tenant: TenantConfig -> capability probe -> tuned rule -> enrichments (skip what's not
-ingested) -> Graph lookup -> score -> card -> (decision) -> evidence + containment.
+Per tenant: TenantConfig -> capability probe -> tuned rule -> [Graph SP lookup] -> api.plan ->
+run planned KQL -> api.score_alert -> card -> (decision) -> evidence + containment.
 """
 from __future__ import annotations
 
@@ -18,12 +19,12 @@ import json
 from dataclasses import dataclass, field
 
 from . import ROOT
-from .cards import oauth_card, recommend_card
+from .api import plan, score_alert
 from .contain import contain_oauth
+from .detections import CLI_NAMES, DETECTIONS
 from .graph_mock import MockGraph
 from .kusto import Kusto
-from .runner import Rule, capabilities, run_enrichments, run_rule
-from .scoring import parse_dt, recommendations, score
+from .runner import Rule, capabilities, local_refs, run_rule
 
 OUT = ROOT / "out"
 
@@ -46,104 +47,60 @@ class Triage:
     card_path: str
     incident: str
     facts: dict = field(default_factory=dict)
+    title: str = ""
+    recs: list[str] = field(default_factory=list)
 
 
-def triage_oauth(k: Kusto, cfg: dict, all_dbs: list[str], graph: MockGraph, lookback: str = "8d") -> list[Triage] | str:
+def triage(k: Kusto, cfg: dict, detection: str, all_dbs: list[str], graph: MockGraph | None,
+           lookback: str = "8d") -> list[Triage] | str:
+    d = DETECTIONS[detection]
     db = cfg["TenantKey"]
     caps = capabilities(k, db)
-    alerts = run_rule(k, db, Rule.load("detections/oauth_consent/tuned.yaml"), caps, lookback)
+    rule = Rule.load(d["rule"])
+    alerts = run_rule(k, db, rule, caps, lookback)
     if alerts is None:
-        return "rule not supported: tenant doesn't ingest AuditLogs"
+        missing = [t for t in rule.required_tables if t not in caps]
+        return f"rule not supported: tenant doesn't ingest {', '.join(missing)} (no visibility, not 'no attacks')"
     now = k.query(db, "print now = now()")[0]["now"]
+    tables = caps - {"IdentityProtection"}
+    short = next(c for c, n in CLI_NAMES.items() if n == detection)
     results = []
     for i, a in enumerate(alerts, 1):
-        values = {"p_AppId": a["AppId"], "p_Upn": a["UserPrincipalName"],
-                  "p_ConsentTime": parse_dt(a["TimeGenerated"])}
-        kql, skipped = run_enrichments(k, db, "oauth_consent", values, caps, all_dbs)
-        sp = graph.get_service_principal(a["SpObjectId"])
-        available = set(caps) | ({"graph"} if sp else set()) | ({"mssp"} if "cross_tenant_prevalence" in kql else set())
-        if not sp:
-            skipped.append({"enrichment": "graph_service_principal", "missing": ["graph"]})
-        facts = {"alert": a, "graph": {"sp": sp}, "kql": kql, "now": now}
-        s = score("oauth_consent", facts, available, cfg["AllowAutoContain"]).to_dict()
-        incident = f"{db}-oauth-{i:03d}"
-        card = oauth_card(cfg["DisplayName"], a, sp, s, skipped, incident)
+        sp = graph.get_service_principal(a["SpObjectId"]) if d["uses_graph"] and graph else None
+        p = plan(detection, a, tables, local_refs(all_dbs))
+        kql = {}
+        for q in p["queries"]:
+            rows = k.query(db, q["kql"])   # locally the MSSP and tenant "workspaces" share one engine
+            kql[q["name"]] = rows[0] if rows else {}
+        incident = f"{db}-{short}-{i:03d}"
+        r = score_alert(detection, a, kql, tables, "IdentityProtection" in caps, sp, p["skipped"],
+                        cfg["AllowAutoContain"], cfg["DisplayName"], incident, now)
         (OUT / "cards").mkdir(parents=True, exist_ok=True)
         card_path = OUT / "cards" / f"{incident}.json"
-        card_path.write_text(json.dumps(card, indent=2))
-        results.append(Triage(db, a, s, skipped, str(card_path), incident, facts))
+        card_path.write_text(json.dumps(r["card"], indent=2))
+        results.append(Triage(db, a, r["score"], r["skipped"], str(card_path), incident, r["facts"],
+                              d["title"](a), r["recommendations"]))
     return results
 
 
-# --- recommend-only detections (spray, travel) ---------------------------------------------
-# Each entry: rule, enrichment params from the alert row, card title, card facts.
-RECOMMEND = {
-    "spray": dict(
-        model="password_spray", rule="detections/password_spray/tuned.yaml",
-        params=lambda a: {"p_Candidates": a.get("PasswordAcceptedUsers") or [],
-                          "p_FirstSeen": parse_dt(a["FirstSeen"])},
-        title=lambda a: f"Password spray from {a['SourceKey']}: {a['DistinctUsersFailed']} users",
-        facts=lambda a: [("Source", f"{a['SourceKey']} ({a.get('NetworkType') or 'unknown'}, {a['DistinctIps']} IPs)"),
-                         ("Password accepted", ", ".join(a.get("PasswordAcceptedUsers") or []) or "none"),
-                         ("Legacy-auth successes", str(a.get("LegacyAuthSuccesses"))),
-                         ("Clients", ", ".join(a.get("ClientApps") or []))]),
-    "travel": dict(
-        model="impossible_travel", rule="detections/impossible_travel/tuned.yaml",
-        params=lambda a: {"p_Upn": a["UserPrincipalName"], "p_Time": parse_dt(a["TimeGenerated"]),
-                          "p_Country": a.get("Country") or "", "p_Asn": a.get("AutonomousSystemNumber") or 0,
-                          "p_Ip": a["IPAddress"]},
-        title=lambda a: f"Impossible travel: {a['UserPrincipalName']} {a['PrevCountry']} -> {a['Country']}",
-        facts=lambda a: [("Legs", f"{a['PrevIp']} -> {a['IPAddress']}"),
-                         ("Distance / speed", f"{int(a['Km'])} km at {int(a['Kmh'])} km/h"),
-                         ("Network", f"{a.get('NetworkType') or 'unknown'} (AS{a.get('AutonomousSystemNumber')})"),
-                         ("Session replay", str(a.get("SessionReplay"))),
-                         ("Client", str(a.get("ClientAppUsed")))]),
-}
-
-
-def triage_recommend(k: Kusto, cfg: dict, name: str, lookback: str = "8d") -> list[Triage] | str:
-    spec = RECOMMEND[name]
-    db = cfg["TenantKey"]
-    caps = capabilities(k, db)
-    alerts = run_rule(k, db, Rule.load(spec["rule"]), caps, lookback)
-    if alerts is None:
-        return "rule not supported: tenant doesn't ingest SigninLogs (no visibility, not 'no attacks')"
-    results = []
-    for i, a in enumerate(alerts, 1):
-        kql, skipped = run_enrichments(k, db, spec["model"], spec["params"](a), caps, [])
-        facts = {"alert": a, "kql": kql}
-        sr = score(spec["model"], facts, caps)
-        s = sr.to_dict()
-        recs = recommendations(spec["model"], sr, a)
-        incident = f"{db}-{name}-{i:03d}"
-        card = recommend_card(spec["title"](a), cfg["DisplayName"], spec["facts"](a), s, recs, incident)
-        (OUT / "cards").mkdir(parents=True, exist_ok=True)
-        card_path = OUT / "cards" / f"{incident}.json"
-        card_path.write_text(json.dumps(card, indent=2))
-        t = Triage(db, a, s, skipped, str(card_path), incident, facts)
-        t.title, t.recs = spec["title"](a), recs
-        results.append(t)
-    return results
-
-
-def _print(t: Triage):
+def _print(t: Triage, show_recs: bool):
     s = t.score
-    title = getattr(t, "title", None) or f"{t.alert['AppDisplayName']}  user={t.alert['UserPrincipalName']}"
-    print(f"\n  [{t.incident}] {title}")
+    print(f"\n  [{t.incident}] {t.title}" + (f"  user={t.alert['UserPrincipalName']}" if "OAuth" in t.title else ""))
     print(f"    risk={s['risk']}  confidence={int(s['confidence'] * 100)}%  verdict={s['verdict']}"
           + ("  (auto-contain eligible)" if s["auto_contain_eligible"] else ""))
     for f in s["fired"]:
         print(f"      {f['weight']:+d}  {f['why']}")
     if t.skipped:
         print("    couldn't check: " + ", ".join(f"{x['enrichment']} (no {'/'.join(x['missing'])})" for x in t.skipped))
-    for r in getattr(t, "recs", []):
-        print(f"    -> {r}")
+    if show_recs:
+        for r in t.recs:
+            print(f"    -> {r}")
     print(f"    card -> {t.card_path}")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="itk.triage")
-    ap.add_argument("detection", choices=["oauth", "spray", "travel"])
+    ap.add_argument("detection", choices=list(CLI_NAMES))
     ap.add_argument("--tenant")
     ap.add_argument("--lookback", default="8d")
     ap.add_argument("--decision", choices=["none", "contain"], default="none",
@@ -151,6 +108,7 @@ def main(argv=None):
     ap.add_argument("--execute", action="store_true", help="apply containment to the mock Graph (default: dry run)")
     args = ap.parse_args(argv)
 
+    detection = CLI_NAMES[args.detection]
     k = Kusto()
     cfgs = tenant_config()
     all_dbs = [c["TenantKey"] for c in cfgs]
@@ -158,25 +116,17 @@ def main(argv=None):
         if args.tenant and cfg["TenantKey"] != args.tenant:
             continue
         print(f"\n=== {cfg['DisplayName']} ===")
-        if args.detection != "oauth":
-            res = triage_recommend(k, cfg, args.detection, args.lookback)
-            if isinstance(res, str):
-                print("  " + res)
-            elif not res:
-                print("  no alerts")
-            for t in ([] if isinstance(res, str) else res):
-                _print(t)
-            continue
-        graph = MockGraph(cfg["TenantKey"])
-        res = triage_oauth(k, cfg, all_dbs, graph, args.lookback)
+        graph = MockGraph(cfg["TenantKey"]) if DETECTIONS[detection]["uses_graph"] else None
+        res = triage(k, cfg, detection, all_dbs, graph, args.lookback)
         if isinstance(res, str):
             print("  " + res)
             continue
         if not res:
             print("  no alerts")
         for t in res:
-            _print(t)
-            if args.decision == "contain" and t.score["verdict"] == "contain_recommended":
+            _print(t, show_recs=not DETECTIONS[detection]["can_contain"])
+            if (args.decision == "contain" and DETECTIONS[detection]["can_contain"]
+                    and t.score["verdict"] == "contain_recommended"):
                 if not cfg["ContainmentAppConsented"]:
                     print("    ! containment app not consented in this tenant: recommend-only. "
                           "Hand the planned steps to the customer's admin.")
@@ -188,7 +138,7 @@ def main(argv=None):
                     print(f"      {'done' if p in rep.executed else 'plan'}: {p}")
                 for h in rep.needs_human:
                     print(f"      HUMAN: {h}")
-        if graph.calls:
+        if graph and graph.calls:
             print(f"  mock Graph write calls: {len(graph.calls)}")
 
 
