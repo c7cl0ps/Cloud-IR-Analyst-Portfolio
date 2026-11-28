@@ -68,10 +68,23 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: IPAddress
+# Every field the triage Function needs travels in customDetails (key: column).
 customDetails:
-  SessionReplay: SessionReplay
-  Kmh: Kmh
+  SignInTime: TimeGenerated
+  User: UserPrincipalName
+  IPAddress: IPAddress
+  PrevIp: PrevIp
+  Country: Country
+  PrevCountry: PrevCountry
+  Asn: AutonomousSystemNumber
   NetworkType: NetworkType
+  Km: Km
+  Kmh: Kmh
+  SessionReplay: SessionReplay
+  UnmanagedDevice: UnmanagedDevice
+  LegacyAuth: LegacyAuth
+  ClientApp: ClientAppUsed
+  RiskLevel: RiskLevelDuringSignIn
 alertDetailsOverride:
   alertDisplayNameFormat: "Impossible travel: {{UserPrincipalName}} {{PrevCountry}} -> {{Country}}"
 incidentConfiguration:

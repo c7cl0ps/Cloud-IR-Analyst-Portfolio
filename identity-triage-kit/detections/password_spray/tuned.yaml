@@ -65,10 +65,18 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: IPAddress
+# Every field the triage Function needs travels in customDetails (key: column).
 customDetails:
+  FirstSeen: FirstSeen
   SourceKey: SourceKey
+  IPAddress: IPAddress
+  Asn: AutonomousSystemNumber
+  NetworkType: NetworkType
   DistinctUsers: DistinctUsersFailed
-  PasswordAccepted: PasswordAcceptedUsers
+  DistinctIps: DistinctIps
+  PwdAcceptedUsers: PasswordAcceptedUsers
+  LegacySuccesses: LegacyAuthSuccesses
+  ClientApps: ClientApps
 alertDetailsOverride:
   alertDisplayNameFormat: "Password spray from {{SourceKey}}: {{DistinctUsersFailed}} users"
 incidentConfiguration:

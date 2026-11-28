@@ -66,10 +66,16 @@ entityMappings:
     fieldMappings:
       - identifier: Name
         columnName: AppDisplayName
+# Every field the triage Function needs travels in customDetails (key: column), so the
+# playbook never has to re-query the alert. Keys stay short (Sentinel limits key length).
 customDetails:
+  ConsentTime: TimeGenerated
+  User: UserPrincipalName
+  AppName: AppDisplayName
   AppId: AppId
   SpObjectId: SpObjectId
   IsAdminConsent: IsAdminConsent
+  Scopes: Scopes
   HighRiskScopes: HighRiskScopesGranted
 alertDetailsOverride:
   alertDisplayNameFormat: "OAuth consent: {{AppDisplayName}} by {{UserPrincipalName}}"

@@ -36,5 +36,56 @@ class Integration(unittest.TestCase):
         self.assertTrue(c and all(r["tuned"] is None for r in c))
 
 
+@unittest.skipUnless(K.ping(), "Kusto emulator not running")
+class SentinelRoundTrip(unittest.TestCase):
+    """The playbook only sees custom details. Prove that's enough: wrap real alert rows the way
+    Sentinel does, push them through the Function handlers, and get the CLI's verdict back."""
+
+    def test_custom_details_carry_everything_triage_needs(self):
+        import json as _json
+
+        import yaml
+
+        from functions.handlers import handle_plan, handle_score
+        from itk import ROOT
+        from itk.api import plan, score_alert
+        from itk.detections import DETECTIONS
+        from itk.runner import Rule, capabilities, local_refs, run_rule
+
+        checked = 0
+        for det, d in DETECTIONS.items():
+            mapping = yaml.safe_load((ROOT / d["rule"]).read_text())["customDetails"]
+            for db in ("tenant_a", "tenant_b"):
+                caps = capabilities(K, db)
+                tables = sorted(caps - {"IdentityProtection"})
+                risk = "IdentityProtection" in caps
+                refs = local_refs(["tenant_a", "tenant_b", "tenant_c"])
+
+                def run(queries):
+                    out = {}
+                    for q in queries:
+                        rows = K.query(db, q["kql"])
+                        out[q["name"]] = rows[0] if rows else {}
+                    return out
+
+                for row in run_rule(K, db, Rule.load(d["rule"]), caps, "8d") or []:
+                    # Path 1: the CLI, with the full rule row.
+                    p1 = plan(det, row, tables, refs)
+                    direct = score_alert(det, row, run(p1["queries"]), tables, risk, skipped=p1["skipped"])
+                    # Path 2: the playbook, with only Sentinel-stringified custom details.
+                    wrapped = {k: [_json.dumps(row[c]) if isinstance(row[c], (list, dict)) else str(row[c])]
+                               for k, c in mapping.items()}
+                    p2 = handle_plan({"detection": det, "customDetails": wrapped, "probeTables": tables})
+                    for q in p2["queries"]:   # handler builds workspace(...) refs; swap to the emulator's
+                        if q["scope"] == "mssp":
+                            q["kql"] = next(x["kql"] for x in p1["queries"] if x["name"] == q["name"])
+                    via = handle_score({"detection": det, "alert": p2["alert"], "kqlResults": run(p2["queries"]),
+                                        "probeTables": tables, "riskPopulated": risk, "skipped": p2["skipped"]})
+                    self.assertEqual((via["score"]["risk"], via["score"]["verdict"]),
+                                     (direct["score"]["risk"], direct["score"]["verdict"]), (det, db, row))
+                    checked += 1
+        self.assertEqual(checked, 8)   # tenants A+B: oauth 3, spray 2, travel 3
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,3 +10,4 @@ identity-triage-kit/synthetic/output/
 .env
 *.local.json
 .claude/settings.local.json
+identity-triage-kit/dist/
