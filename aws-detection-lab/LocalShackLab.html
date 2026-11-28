@@ -293,7 +293,7 @@ flowchart LR
 
   <div class="shotgrid">
     <figure>
-      <img src="assets/kibana-dashboard.webp" alt="Kibana SOC dashboard with detection visualizations">
+      <img src="assets/kibana-dashboard.png" alt="Kibana SOC dashboard with detection visualizations">
       <figcaption>Kibana dashboard <em>“SOC — CloudTrail Threat Detection”</em>: 15 indexed events,
       split evenly across the three attack pathways, with severity, MITRE technique, API-action, and
       detections-by-source-IP panels.</figcaption>
@@ -369,11 +369,15 @@ python ingest_cloudtrail.py
 # 5. Confirm logs are indexed
 curl http://localhost:9200/cloudtrail-logs-v1/_count
 
-# 6. Build the Kibana data view + dashboards
+# 6. Create the Kibana data view, then build the dashboards
+curl -X POST http://localhost:5601/api/data_views/data_view -H "kbn-xsrf: true" -H "Content-Type: application/json"   -d '{"data_view":{"title":"cloudtrail-logs-*","name":"cloudtrail-logs-*","timeFieldName":"@timestamp"}}'
 python create_dashboards.py
 
 # 7. Open Kibana and hunt
-open http://localhost:5601/app/dashboards#/view/soc-cloudtrail-dashboard</pre>
+open http://localhost:5601/app/dashboards#/view/soc-cloudtrail-dashboard
+
+# 8. (Optional) Regenerate the screenshots in assets/ (headless Edge)
+python capture_screenshots.py</pre>
   </div>
 </section>
 

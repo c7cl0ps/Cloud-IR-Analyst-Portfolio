@@ -19,6 +19,10 @@ services:
     container_name: soc-kibana
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      # Local lab: no usage telemetry, and no "security disabled" nag (security is off on purpose here).
+      - TELEMETRY_OPTIN=false
+      - TELEMETRY_ALLOWCHANGINGOPTINSTATUS=false
+      - SECURITY_SHOWINSECURECLUSTERWARNING=false
     ports:
       - "5601:5601"
     depends_on:
