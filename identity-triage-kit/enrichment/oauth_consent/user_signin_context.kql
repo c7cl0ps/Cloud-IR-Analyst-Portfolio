@@ -1,0 +1,16 @@
+// The consenting user's sign-ins in the 24h before consent. Was the account itself already
+// compromised (risk, hosting ASN)? RiskLevelDuringSignIn needs Entra ID P2; without it the
+// value is "hidden" and RiskDataAvailable comes back false.
+// requires: SigninLogs
+// params: p_Upn:string, p_ConsentTime:datetime
+let HostingAsns = _GetWatchlist('NetworkClassification')
+    | where tostring(WatchlistItem.NetworkType) == "hosting"
+    | project Asn = toint(SearchKey);
+SigninLogs
+| where TimeGenerated between ((p_ConsentTime - 24h) .. p_ConsentTime)
+| where UserPrincipalName =~ p_Upn
+| summarize UserSignIns = count(),
+            RiskySignIns = countif(RiskLevelDuringSignIn in ("medium", "high")),
+            RiskDataAvailable = countif(RiskLevelDuringSignIn != "hidden") > 0,
+            HostingAsnSignIns = countif(AutonomousSystemNumber in (HostingAsns)),
+            UserCountries = make_set(tostring(LocationDetails.countryOrRegion))

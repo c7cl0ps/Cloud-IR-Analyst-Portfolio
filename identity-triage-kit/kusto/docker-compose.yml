@@ -1,0 +1,11 @@
+# Azure Data Explorer (Kusto) emulator: runs real KQL locally, free, for dev/test only.
+# Each fictional tenant becomes its own database, standing in for one Log Analytics workspace.
+services:
+  kusto:
+    image: mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+    container_name: itk-kusto
+    environment:
+      - ACCEPT_EULA=Y   # emulator licence: you accept it by running this
+    ports:
+      - "8080:8080"
+    restart: unless-stopped

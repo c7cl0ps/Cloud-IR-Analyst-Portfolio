@@ -1,0 +1,8 @@
+// Has the app's service principal actually signed in since consent, and from where?
+// requires: AADServicePrincipalSignInLogs
+// params: p_AppId:string, p_ConsentTime:datetime
+AADServicePrincipalSignInLogs
+| where TimeGenerated >= p_ConsentTime
+| where AppId == p_AppId
+| summarize SpSignIns = count(), SpDistinctIps = dcount(IPAddress),
+            SpIps = make_set(IPAddress, 10), SpLocations = make_set(Location, 10)

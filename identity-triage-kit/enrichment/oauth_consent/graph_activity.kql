@@ -1,0 +1,13 @@
+// What did the app do with the token? Mail harvesting and internal phishing (sendMail) are
+// the two behaviours that turn "risky consent" into "active compromise".
+// requires: MicrosoftGraphActivityLogs
+// params: p_AppId:string, p_ConsentTime:datetime
+MicrosoftGraphActivityLogs
+| where TimeGenerated >= p_ConsentTime
+| where AppId == p_AppId
+| extend Path = tolower(tostring(parse_url(RequestUri).Path))
+| summarize GraphCalls = count(),
+            MailReads = countif(RequestMethod == "GET" and Path contains "/messages"),
+            MailSends = countif(RequestMethod == "POST" and Path contains "/sendmail"),
+            FileAccess = countif(Path contains "/drive"),
+            GraphIps = make_set(IPAddress, 10)

@@ -1,0 +1,11 @@
+// How many users in THIS tenant consented to this app, and when it first showed up here.
+// requires: AuditLogs
+// params: p_AppId:string
+AuditLogs
+| where TimeGenerated > ago(30d)
+| where OperationName == "Consent to application"
+| mv-apply d = AdditionalDetails on (
+    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+| where tostring(Details.AppId) == p_AppId
+| summarize TenantConsentingUsers = dcount(tostring(InitiatedBy.user.userPrincipalName)),
+            FirstSeenInTenant = min(TimeGenerated)

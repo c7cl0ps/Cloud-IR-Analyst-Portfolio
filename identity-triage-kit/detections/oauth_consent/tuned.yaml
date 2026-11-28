@@ -1,0 +1,84 @@
+# Tuned rule. The query here is the single source of truth: Sentinel deploys it and
+# itk.rules runs it locally (overriding only the `let lookback` line).
+id: 7c0f3e5a-1d2b-4c8e-9f10-000000000002
+name: "[ITK] OAuth consent with high-risk scopes or admin consent"
+description: |
+  Successful consent that grants high-risk delegated scopes (mail, files, directory write) or
+  is an admin consent (tenant-wide blast radius). Apps on the tenant's ApprovedApps watchlist
+  are excluded. Publisher verification, reply URLs and post-consent activity aren't in
+  AuditLogs. The OAuthConsent-Triage playbook adds those.
+severity: Medium
+status: Available
+kind: Scheduled
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes: [AuditLogs]
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics: [CredentialAccess, Persistence]
+relevantTechniques: [T1528, T1098]
+query: |
+  let lookback = 1h;
+  // Delegated scopes that give mailbox, file or directory-write access. Case matters for
+  // set_intersect(); Graph scope names are emitted in this canonical case.
+  let HighRiskScopes = dynamic([
+      "Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite",
+      "Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All",
+      "Sites.FullControl.All", "Directory.ReadWrite.All", "User.ReadWrite.All",
+      "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All",
+      "RoleManagement.ReadWrite.Directory", "EWS.AccessAsUser.All", "full_access_as_user",
+      "Contacts.ReadWrite", "Notes.ReadWrite.All", "Chat.Read", "ChannelMessage.Read.All"]);
+  let ApprovedApps = _GetWatchlist('ApprovedApps') | project AppId = tostring(SearchKey);
+  AuditLogs
+  | where TimeGenerated > ago(lookback)
+  | where OperationName == "Consent to application" and Result =~ "success"
+  | extend Target = TargetResources[0]
+  | extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
+  // modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
+  // read properties by name instead of relying on array position.
+  | mv-apply p = Target.modifiedProperties on (
+      summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
+  | mv-apply d = AdditionalDetails on (
+      summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+  | extend AppId = tostring(Details.AppId),
+           IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
+           Permissions = tostring(Props["ConsentAction.Permissions"])
+  | extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
+  | extend HighRiskScopesGranted = set_intersect(Scopes, HighRiskScopes)
+  | where array_length(HighRiskScopesGranted) > 0 or IsAdminConsent
+  | join kind=leftanti ApprovedApps on AppId
+  | extend UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName),
+           InitiatorIp = tostring(InitiatedBy.user.ipAddress)
+  | project TimeGenerated, UserPrincipalName, InitiatorIp, AppDisplayName, AppId, SpObjectId,
+            IsAdminConsent, Scopes, HighRiskScopesGranted, CorrelationId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: InitiatorIp
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppDisplayName
+customDetails:
+  AppId: AppId
+  SpObjectId: SpObjectId
+  IsAdminConsent: IsAdminConsent
+  HighRiskScopes: HighRiskScopesGranted
+alertDetailsOverride:
+  alertDisplayNameFormat: "OAuth consent: {{AppDisplayName}} by {{UserPrincipalName}}"
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: Selected
+    groupByCustomDetails: [AppId]   # one incident per app, so a campaign hitting 5 users is 1 incident
+version: 1.0.0

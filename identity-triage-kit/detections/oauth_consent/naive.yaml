@@ -1,0 +1,33 @@
+# BASELINE ONLY: the "alert on every consent" rule, kept to measure the tuned rule against.
+id: 7c0f3e5a-1d2b-4c8e-9f10-000000000001
+name: "[ITK] OAuth consent to application (naive)"
+description: Fires on every successful user or admin consent. High volume, mostly benign.
+severity: Medium
+status: Available
+kind: Scheduled
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes: [AuditLogs]
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics: [CredentialAccess]
+relevantTechniques: [T1528]
+query: |
+  let lookback = 1h;
+  AuditLogs
+  | where TimeGenerated > ago(lookback)
+  | where OperationName == "Consent to application"
+  | extend AppDisplayName = tostring(TargetResources[0].displayName),
+           UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
+  | mv-apply d = AdditionalDetails on (
+      summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+  | extend AppId = tostring(Details.AppId)
+  | project TimeGenerated, UserPrincipalName, AppDisplayName, AppId, CorrelationId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+version: 1.0.0

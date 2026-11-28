@@ -1,0 +1,21 @@
+// MSSP-only view: in how many customer tenants has this app been consented, and when did we
+// first see it anywhere? A single tenant can't see this.
+//   - Unverified app, new to the MSSP, spreading across customers -> campaign.
+//   - Verified app present in most customers                      -> probably business as usual.
+// Note: the SP's createdDateTime in a customer tenant is set at first consent, so it isn't a
+// real "app age". MSSP-wide first-seen is the best proxy we have.
+// requires: AuditLogs
+// scope: mssp
+// params: p_AppId:string
+// __ALL_TENANTS_AuditLogs__ is expanded by the caller:
+//   locally:  union isfuzzy=true database("tenant_a").AuditLogs, database("tenant_b").AuditLogs, ...
+//   Sentinel: union isfuzzy=true workspace("<ws-id-1>").AuditLogs, workspace("<ws-id-2>").AuditLogs, ...
+//             (built from the TenantConfig watchlist; cross-workspace query via Lighthouse)
+__ALL_TENANTS_AuditLogs__
+| where TimeGenerated > ago(90d)
+| where OperationName == "Consent to application"
+| mv-apply d = AdditionalDetails on (
+    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+| where tostring(Details.AppId) == p_AppId
+| summarize MsspTenantsWithApp = dcount(TenantId), MsspFirstSeen = min(TimeGenerated),
+            MsspConsentsTotal = count()
