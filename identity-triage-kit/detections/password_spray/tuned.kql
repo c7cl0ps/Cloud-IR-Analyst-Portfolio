@@ -32,8 +32,6 @@ SigninLogs
 | where DistinctUsersFailed >= MinUsers
 | extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
 | where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
-// On a trusted network, accounts that sign in normally aren't "compromised by spray".
-| extend PasswordAcceptedUsers = iff(OnTrustedNetwork == 1, dynamic([]), PasswordAcceptedUsers)
 | extend IPAddress = tostring(SourceIps[0])
 | project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
           NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,

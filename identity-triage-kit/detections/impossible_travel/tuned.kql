@@ -20,19 +20,18 @@ SigninLogs
 | sort by UserPrincipalName asc, TimeGenerated asc
 | extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevLat = prev(Lat),
          PrevLon = prev(Lon), PrevCountry = prev(Country), PrevIp = prev(IPAddress),
-         PrevDevice = prev(DeviceId), PrevNet = prev(NetworkType), PrevSession = prev(SessionId)
+         PrevNet = prev(NetworkType), PrevSession = prev(SessionId)
 | where UserPrincipalName == PrevUser
 | extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0,
          Hours = max_of(datetime_diff('second', TimeGenerated, PrevTime) / 3600.0, 1.0 / 60)
 | extend Kmh = Km / Hours
-| where Km > 300 and Kmh > MaxKmh
-| extend SameCompliantDevice = isnotempty(DeviceId) and DeviceId == PrevDevice and Compliant == true,
-         ExplainedByNetwork = NetworkType in (ExplainingNets) or PrevNet in (ExplainingNets),
+| where Km > 300
+| extend ExplainedByNetwork = NetworkType in (ExplainingNets) or PrevNet in (ExplainingNets),
          SessionReplay = isnotempty(SessionId) and SessionId == PrevSession,
          UnmanagedDevice = isempty(DeviceId),
          LegacyAuth = ClientAppUsed in (LegacyClients)
-| extend ReturnLeg = isnotempty(DeviceId) and Compliant == true
-| where SessionReplay or (not(SameCompliantDevice) and not(ExplainedByNetwork) and not(ReturnLeg))
+| extend CompliantLaterLeg = isnotempty(DeviceId) and Compliant == true
+| where SessionReplay or (Kmh > MaxKmh and not(ExplainedByNetwork) and not(CompliantLaterLeg))
 | project TimeGenerated, UserPrincipalName, IPAddress, PrevIp, Country, PrevCountry,
           AutonomousSystemNumber, NetworkType, Km = round(Km), Kmh = round(Kmh), SessionReplay,
           UnmanagedDevice, LegacyAuth, ClientAppUsed, RiskLevelDuringSignIn, UserAgent

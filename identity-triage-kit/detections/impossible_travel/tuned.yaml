@@ -1,18 +1,23 @@
 # Tuned rule. Geo-IP is approximate, so "impossible" on its own means little. Each change below
 # removes a common benign cause or adds the signal that matters:
 #  1. 900 km/h, roughly airliner speed (the naive 500 km/h flags real flights).
-#  2. Same compliant device on both legs = the same person (corporate VPN, carrier geo-IP).
+#  2. Drop the pair if the LATER sign-in is from a compliant device. This covers the same
+#     device on both legs (VPN, carrier geo-IP) and the user's return leg after an alert.
 #  3. Either leg on a corporate-VPN or mobile-carrier network = geo-IP isn't trustworthy.
-#  4. Alert on the ANOMALOUS leg, not the user coming home: if the later sign-in is from the
-#     user's own compliant device, it's the return leg, and the earlier pair already alerted.
-#  5. ALWAYS alert on session replay: the same SessionId from two places is the fingerprint
-#     of AiTM token theft, whatever the device or network says.
+#  4. ALWAYS alert on session replay: the same SessionId more than 300 km apart is the
+#     fingerprint of AiTM token theft, whatever the speed, device or network says.
+# Known limits:
+#  - Only consecutive successful sign-ins are compared, so a replay with another session's
+#    sign-in in between is missed.
+#  - "More than 300 km apart" needs geo-IP on both legs; a replay from nearby is not caught.
+#  - Rule 2 trusts any compliant later leg. It does not check that an earlier pair really
+#    alerted, so an attacker sign-in that is first in the lookback window goes unseen.
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000022
 name: "[ITK] Impossible travel: context-validated, with session-replay override"
 description: |
-  Consecutive successful sign-ins for a user implying over 900 km/h. Pairs explained by the
-  same compliant device, or by a VPN or carrier network, are dropped, unless both legs share
-  a SessionId (token replay).
+  Consecutive successful sign-ins for a user more than 300 km apart and implying over
+  900 km/h, unless explained by a compliant later device or a VPN or carrier network.
+  A shared SessionId across both places (token replay) always alerts, at any speed.
 severity: Medium
 status: Available
 kind: Scheduled
@@ -43,19 +48,18 @@ query: |
   | sort by UserPrincipalName asc, TimeGenerated asc
   | extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevLat = prev(Lat),
            PrevLon = prev(Lon), PrevCountry = prev(Country), PrevIp = prev(IPAddress),
-           PrevDevice = prev(DeviceId), PrevNet = prev(NetworkType), PrevSession = prev(SessionId)
+           PrevNet = prev(NetworkType), PrevSession = prev(SessionId)
   | where UserPrincipalName == PrevUser
   | extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0,
            Hours = max_of(datetime_diff('second', TimeGenerated, PrevTime) / 3600.0, 1.0 / 60)
   | extend Kmh = Km / Hours
-  | where Km > 300 and Kmh > MaxKmh
-  | extend SameCompliantDevice = isnotempty(DeviceId) and DeviceId == PrevDevice and Compliant == true,
-           ExplainedByNetwork = NetworkType in (ExplainingNets) or PrevNet in (ExplainingNets),
+  | where Km > 300
+  | extend ExplainedByNetwork = NetworkType in (ExplainingNets) or PrevNet in (ExplainingNets),
            SessionReplay = isnotempty(SessionId) and SessionId == PrevSession,
            UnmanagedDevice = isempty(DeviceId),
            LegacyAuth = ClientAppUsed in (LegacyClients)
-  | extend ReturnLeg = isnotempty(DeviceId) and Compliant == true
-  | where SessionReplay or (not(SameCompliantDevice) and not(ExplainedByNetwork) and not(ReturnLeg))
+  | extend CompliantLaterLeg = isnotempty(DeviceId) and Compliant == true
+  | where SessionReplay or (Kmh > MaxKmh and not(ExplainedByNetwork) and not(CompliantLaterLeg))
   | project TimeGenerated, UserPrincipalName, IPAddress, PrevIp, Country, PrevCountry,
             AutonomousSystemNumber, NetworkType, Km = round(Km), Kmh = round(Kmh), SessionReplay,
             UnmanagedDevice, LegacyAuth, ClientAppUsed, RiskLevelDuringSignIn, UserAgent

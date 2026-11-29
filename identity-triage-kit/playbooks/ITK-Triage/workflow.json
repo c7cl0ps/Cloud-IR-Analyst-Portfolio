@@ -33,6 +33,7 @@
         { "name": "skipped", "type": "array", "value": [] },
         { "name": "graphSp", "type": "object", "value": {} },
         { "name": "graphGrants", "type": "array", "value": [] },
+        { "name": "graphAppRoles", "type": "array", "value": [] },
         { "name": "decision", "type": "string", "value": "none" }
       ] }
     },
@@ -116,20 +117,47 @@
           }
         },
         "Set_graphSp": {
-          "runAfter": { "Get_grants": [ "Succeeded" ] },
+          "runAfter": { "Get_service_principal": [ "Succeeded" ] },
           "type": "SetVariable",
           "inputs": { "name": "graphSp", "value": "@body('Get_service_principal')" }
         },
         "Set_graphGrants": {
-          "runAfter": { "Set_graphSp": [ "Succeeded" ] },
+          "runAfter": { "Get_grants": [ "Succeeded" ] },
           "type": "SetVariable",
           "inputs": { "name": "graphGrants", "value": "@body('Get_grants')?['value']" }
+        },
+        "Get_app_roles": {
+          "runAfter": { "Get_service_principal": [ "Succeeded" ] },
+          "type": "Http",
+          "description": "Application permissions granted to this app (delegated grants are Get_grants)",
+          "inputs": {
+            "method": "GET",
+            "uri": "https://graph.microsoft.com/v1.0/servicePrincipals/@{outputs('Custom_details')?['SpObjectId'][0]}/appRoleAssignments",
+            "authentication": {
+              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
+              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
+              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
+            }
+          }
+        },
+        "Set_graphAppRoles": {
+          "runAfter": { "Get_app_roles": [ "Succeeded" ] },
+          "type": "SetVariable",
+          "inputs": { "name": "graphAppRoles", "value": "@body('Get_app_roles')?['value']" }
         }
       },
       "else": { "actions": {} }
     },
+    "Record_graph_failure": {
+      "runAfter": { "If_graph_lookup": [ "Failed", "TimedOut" ] },
+      "type": "AppendToArrayVariable",
+      "description": "A failed lookup is NOT 'nothing found'. The Function caps the verdict when it sees this.",
+      "inputs": { "name": "skipped", "value": {
+        "enrichment": "graph_lookup", "missing": [],
+        "error": "HTTP sp=@{outputs('Get_service_principal')?['statusCode']} grants=@{outputs('Get_grants')?['statusCode']} appRoles=@{outputs('Get_app_roles')?['statusCode']}" } }
+    },
     "Plan": {
-      "runAfter": { "If_graph_lookup": [ "Succeeded", "Failed" ] },
+      "runAfter": { "If_graph_lookup": [ "Succeeded", "Failed", "TimedOut" ], "Record_graph_failure": [ "Succeeded", "Skipped" ] },
       "type": "Http",
       "description": "Function decides which enrichment KQL to run for what this tenant ingests (itk.api.plan)",
       "inputs": {
@@ -172,17 +200,17 @@
           "inputs": { "name": "kqlResults", "value": "@outputs('Merge_result')" }
         },
         "Record_failure": {
-          "runAfter": { "Run_query": [ "Failed", "TimedOut" ] },
+          "runAfter": { "Set_kqlResults": [ "Failed", "Skipped", "TimedOut" ] },
           "type": "AppendToArrayVariable",
           "description": "A failed query is NOT 'nothing found'. The Function caps the verdict when it sees this.",
           "inputs": { "name": "skipped", "value": {
             "enrichment": "@items('For_each_query')?['name']", "missing": [],
-            "error": "@{outputs('Run_query')?['statusCode']}" } }
+            "error": "HTTP @{outputs('Run_query')?['statusCode']}" } }
         }
       }
     },
     "Score": {
-      "runAfter": { "For_each_query": [ "Succeeded", "Failed" ] },
+      "runAfter": { "For_each_query": [ "Succeeded", "Failed", "TimedOut" ] },
       "type": "Http",
       "description": "itk.api.score_alert: risk, confidence, verdict, card, recommendations, ordered containment plan",
       "inputs": {
@@ -197,6 +225,8 @@
           "riskPopulated": "@outputs('Probe')?['riskPopulated']",
           "graphSp": "@if(empty(variables('graphSp')), null, variables('graphSp'))",
           "graphGrants": "@variables('graphGrants')",
+          "graphAppRoles": "@variables('graphAppRoles')",
+          "alertCount": "@length(triggerBody()?['object']?['properties']?['Alerts'])",
           "skipped": "@union(body('Plan')?['skipped'], variables('skipped'))",
           "allowAutoContain": "@equals(toLower(string(outputs('Cfg')?['AllowAutoContain'])), 'true')",
           "tenantDisplay": "@{outputs('Cfg')?['DisplayName']}",
@@ -204,6 +234,25 @@
         }
       },
       "runtimeConfiguration": { "secureData": { "properties": [ "inputs" ] } }
+    },
+    "Comment_failure": {
+      "runAfter": { "Score": [ "Failed", "Skipped", "TimedOut" ] },
+      "type": "ApiConnection",
+      "description": "Any failure before scoring (config, probe, Plan, queries, Score) ends up here, so the incident never just sits silent",
+      "inputs": {
+        "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+        "method": "post", "path": "/Incidents/Comment",
+        "body": {
+          "incidentArmId": "@triggerBody()?['object']?['id']",
+          "message": "<p><b>Identity Triage Kit: triage did NOT complete.</b> Nothing was scored or contained. Triage this incident by hand. Playbook run: @{workflow()?['run']?['name']}</p>"
+        }
+      }
+    },
+    "Mark_run_failed": {
+      "runAfter": { "Comment_failure": [ "Succeeded", "Failed", "TimedOut" ] },
+      "type": "Terminate",
+      "description": "Handling the failure must not make the run look successful in monitoring",
+      "inputs": { "runStatus": "Failed", "runError": { "code": "TriageIncomplete", "message": "Triage did not reach a score" } }
     },
     "Comment_triage": {
       "runAfter": { "Score": [ "Succeeded" ] },
@@ -286,6 +335,8 @@
                       "alert": "@body('Plan')?['alert']",
                       "servicePrincipal": "@variables('graphSp')",
                       "grants": "@variables('graphGrants')",
+                      "appRoleAssignments": "@variables('graphAppRoles')",
+                      "couldNotCheck": "@body('Score')?['blindSpots']",
                       "enrichment": "@variables('kqlResults')",
                       "score": "@body('Score')?['score']",
                       "containPlan": "@body('Score')?['containPlan']"
@@ -296,7 +347,7 @@
                 "Run_contain_plan": {
                   "runAfter": { "Evidence_snapshot": [ "Succeeded" ] },
                   "type": "Foreach",
-                  "description": "Disable SP -> delete grants -> revoke sessions, in the order the Function returned",
+                  "description": "Disable SP -> delete grants and app roles -> revoke sessions, in the order the Function returned",
                   "foreach": "@body('Score')?['containPlan']",
                   "runtimeConfiguration": { "concurrency": { "repetitions": 1 } },
                   "actions": {
@@ -322,7 +373,7 @@
                     "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
                     "method": "post", "path": "/Incidents/Comment",
                     "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
-                              "message": "<p><b>Contained</b> (@{length(body('Score')?['containPlan'])} Graph calls, status: @{actions('Run_contain_plan')?['status']}). Evidence written before containment. Existing access tokens remain valid until expiry (~60-90 min).</p>" }
+                              "message": "<p><b>Contained</b> (@{length(body('Score')?['containPlan'])} Graph calls, status: @{actions('Run_contain_plan')?['status']}). Evidence written before containment. Existing access tokens remain valid until expiry (~60-90 min).</p><p>Couldn't check (if a Graph lookup is listed, verify grants and app roles by hand): @{join(body('Score')?['blindSpots'], ', ')}</p>" }
                   }
                 }
               },
@@ -344,15 +395,33 @@
         "Benign": {
           "case": "benign",
           "actions": {
-            "Close_benign": {
-              "type": "ApiConnection",
-              "inputs": {
-                "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
-                "method": "put", "path": "/Incidents",
-                "body": { "incidentArmId": "@triggerBody()?['object']?['id']", "status": "Closed",
-                          "classification": { "ClassificationAndReason": "BenignPositive - SuspiciousButExpected",
-                                              "ClassificationReasonText": "Closed by analyst from the ITK triage card" } }
-              }
+            "If_single_alert": {
+              "type": "If",
+              "description": "Only the first alert was triaged, so never close an incident that holds more",
+              "expression": { "and": [ { "lessOrEquals": [ "@length(triggerBody()?['object']?['properties']?['Alerts'])", 1 ] } ] },
+              "actions": {
+                "Close_benign": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                    "method": "put", "path": "/Incidents",
+                    "body": { "incidentArmId": "@triggerBody()?['object']?['id']", "status": "Closed",
+                              "classification": { "ClassificationAndReason": "BenignPositive - SuspiciousButExpected",
+                                                  "ClassificationReasonText": "Closed by analyst from the ITK triage card" } }
+                  }
+                }
+              },
+              "else": { "actions": {
+                "Comment_not_closed": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
+                    "method": "post", "path": "/Incidents/Comment",
+                    "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "<p><b>Marked benign, but not closed:</b> this incident holds other alerts that were not triaged. Review them, then close it by hand.</p>" }
+                  }
+                }
+              } }
             }
           }
         },

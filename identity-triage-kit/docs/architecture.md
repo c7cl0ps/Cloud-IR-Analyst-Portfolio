@@ -28,7 +28,7 @@ flowchart LR
   PB -- "6 score + card" --> FN
   PB -- "7 approve" --> TEAMS
   PB -- "8 snapshot FIRST" --> EV
-  PB -- "9 disable SP · delete grants · revoke sessions" --> APP
+  PB -- "9 disable SP · delete grants + app roles · revoke sessions" --> APP
   PB -. cert .- KV
 ```
 
@@ -62,9 +62,11 @@ missing, so the code has to cope. Cross-tenant queries use `database("x")`, the 
    (`enrichment/_capability_probe.kql`: tables from `Usage`, plus whether P2 risk fields are
    *populated*). It only runs enrichments whose required tables exist, and the card lists what
    was skipped. Capability means "the column has data", not "the table exists".
-3. **Evidence before containment.** The snapshot covers the SP object, grants, role
-   assignments, audit events and the score. It is written and hashed *before* any destructive
-   call. Disabling, not deleting, the SP keeps the object for investigation.
+3. **Evidence before containment.** The snapshot covers the SP object, delegated grants,
+   app-role assignments, the alert, enrichment results and the score. It is written *before*
+   any destructive call. The local CLI also writes a SHA-256 manifest; the playbook does not
+   hash (see Known limitations). Disabling, not deleting, the SP keeps the object for
+   investigation.
 4. **Separation of read and write identities.** Enrichment runs on read-only permissions.
    Containment permissions are only used after a human clicks Contain, or when a tenant has
    explicitly opted into auto-contain at very high risk *and* confidence.
@@ -82,15 +84,35 @@ missing, so the code has to cope. Cross-tenant queries use `database("x")`, the 
    `customDetails`, so the playbook never re-queries. An integration test wraps real alert rows
    the way Sentinel does (lists of strings) and proves the Function gets the same risk and
    verdict as the CLI.
-10. **A failed query is not "nothing found".** If an enrichment query errors (throttling, schema
-    drift), the playbook records it, and the Function caps the outcome: never auto-benign,
-    never auto-contain.
+10. **A failure is not "nothing found".** If a Graph lookup or an enrichment query errors
+    (throttling, consent, schema drift), the playbook records it. Signals that needed that
+    result are *unavailable* (lower confidence), and the Function caps the outcome: never
+    auto-benign, never auto-contain. If the playbook fails before it can score, it says so on
+    the incident and ends the run as failed.
 11. **One definition, three instances.** The same workflow deploys once per detection (a Bicep
     loop with a `detection` parameter). Only OAuth can reach the containment branch, and only
     where the customer consented to the containment app.
 12. **Tested without a tenant.** A static lint test checks every `runAfter`, action reference
     and parameter in the workflow, and that every field the playbook reads from `/score` exists.
     It caught a real `canContain` / `can_contain` mismatch on its first run.
+
+## Known limitations
+
+- **One alert per incident is triaged.** The playbook runs when an incident is created and
+  reads its first alert. If the incident already holds more, the card and comment say how many
+  were not triaged, the verdict is capped, and "Benign" will not close it. Alerts grouped into
+  the incident *after* the run are not triaged or flagged at all.
+- **Cloud evidence is not hashed.** Logic Apps has no built-in SHA-256, so the playbook relies
+  on the versioned container. Add a time-based immutability policy, or hash in the Function,
+  before using it as forensic evidence. Neither snapshot copies raw audit events.
+- **Graph results are read one page deep.** `@odata.nextLink` is not followed for delegated
+  grants or app-role assignments.
+- **The failure comment covers triage, not response.** A failure while posting the triage
+  comment, writing evidence or acting on a decision shows in the Logic App run history only.
+- **Impossible travel** compares consecutive successful sign-ins only, needs geo-IP more than
+  300 km apart (including for session replay), and trusts any compliant later device.
+- **Password spray** from a trusted network that still alerts lists every accepted account,
+  which can include real users behind the same egress.
 
 ## Multi-tenant design
 

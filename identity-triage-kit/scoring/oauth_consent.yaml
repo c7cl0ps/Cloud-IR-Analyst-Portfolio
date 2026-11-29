@@ -6,6 +6,7 @@
 # A signal we can't evaluate (its data source isn't ingested in this tenant) never fires and
 # never counts as "clean". It only lowers confidence. That's the whole design.
 #
+# `queries` names the enrichments a signal reads: if one FAILS, the signal is unavailable.
 # `requires` names data sources: a table name, "graph" (live Graph lookup), or
 # "mssp" (cross-tenant view). Logic lives in itk/scoring.py under the same id.
 signals:
@@ -16,13 +17,13 @@ signals:
   offline_access_with_risk:   {weight: 5,  requires: [AuditLogs], why: "offline_access keeps a refresh token alive alongside high-risk scopes"}
   admin_consent:              {weight: 10, requires: [AuditLogs], why: "Admin consent: applies to every user in the tenant"}
   suspicious_reply_url:       {weight: 15, requires: [graph], why: "Reply URL on a tunnel/free-hosting domain, IP literal or plain http"}
-  new_to_mssp:                {weight: 10, requires: [mssp], why: "First seen anywhere in the MSSP within the last 7 days"}
-  unverified_multi_tenant:    {weight: 15, requires: [graph, mssp], why: "Unverified app consented in 2+ customer tenants (campaign pattern)"}
-  widely_used_verified:       {weight: -25, requires: [graph, mssp], why: "Verified app already used across 3+ tenants or 5+ users here"}
-  sp_signed_in:               {weight: 10, requires: [AADServicePrincipalSignInLogs], why: "Service principal has signed in since consent"}
-  graph_mail_harvest:         {weight: 15, requires: [MicrosoftGraphActivityLogs], why: "50+ mailbox reads via Graph since consent"}
-  graph_bulk_send:            {weight: 20, requires: [MicrosoftGraphActivityLogs], why: "10+ sendMail calls since consent"}
-  consenting_user_risky:      {weight: 10, requires: [SigninLogs], why: "Consenting user had a risky or hosting-ASN sign-in in the prior 24h"}
+  new_to_mssp:                {weight: 10, requires: [mssp], queries: [cross_tenant_prevalence], why: "First seen anywhere in the MSSP within the last 7 days"}
+  unverified_multi_tenant:    {weight: 15, requires: [graph, mssp], queries: [cross_tenant_prevalence], why: "Unverified app consented in 2+ customer tenants (campaign pattern)"}
+  widely_used_verified:       {weight: -25, requires: [graph, mssp], queries: [cross_tenant_prevalence, tenant_prevalence], why: "Verified app already used across 3+ tenants or 5+ users here"}
+  sp_signed_in:               {weight: 10, requires: [AADServicePrincipalSignInLogs], queries: [sp_signins], why: "Service principal has signed in since consent"}
+  graph_mail_harvest:         {weight: 15, requires: [MicrosoftGraphActivityLogs], queries: [graph_activity], why: "50+ mailbox reads via Graph since consent"}
+  graph_bulk_send:            {weight: 20, requires: [MicrosoftGraphActivityLogs], queries: [graph_activity], why: "10+ sendMail calls since consent"}
+  consenting_user_risky:      {weight: 10, requires: [SigninLogs], queries: [user_signin_context], why: "Consenting user had a risky or hosting-ASN sign-in in the prior 24h"}
 
 thresholds:
   mail_harvest_reads: 50

@@ -122,4 +122,4 @@ def build_card(detection: str, alert: dict, score: dict, skipped: list[dict], re
     d = DETECTIONS[detection]
     if detection == "oauth_consent":
         return oauth_card(tenant_display, alert, sp, score, skipped, incident)
-    return recommend_card(d["title"](alert), tenant_display, d["facts"](alert), score, recs, incident, table)
+    return recommend_card(d["title"](alert), tenant_display, d["facts"](alert), score, recs, incident, table, skipped)

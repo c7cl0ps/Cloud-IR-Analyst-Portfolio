@@ -3,14 +3,18 @@
 # fields are populated (Entra ID P2). itk.runner.capabilities() detects it from the data.
 signals:
   impossible_speed:    {weight: 20, requires: [SigninLogs], why: "Consecutive sign-ins imply > 900 km/h"}
-  session_replay:      {weight: 35, requires: [SigninLogs], why: "Same SessionId from two locations: token/cookie replay (AiTM)"}
+  session_replay:      {weight: 40, requires: [SigninLogs], why: "Same SessionId from two locations: token/cookie replay (AiTM)"}
   hosting_asn:         {weight: 20, requires: [SigninLogs], why: "Sign-in from a hosting provider ASN"}
   unmanaged_device:    {weight: 10, requires: [SigninLogs], why: "No device ID: unmanaged / unknown device"}
   legacy_auth:         {weight: 20, requires: [SigninLogs], why: "Legacy-auth client: no MFA possible"}
-  new_country:         {weight: 10, requires: [SigninLogs], why: "Country never seen for this user in 30 days"}
-  mfa_registered_after: {weight: 25, requires: [AuditLogs], why: "MFA method registered within 4h of the sign-in"}
+  new_country:         {weight: 10, requires: [SigninLogs], queries: [user_history], why: "Country never seen for this user in 30 days"}
+  mfa_registered_after: {weight: 25, requires: [AuditLogs], queries: [post_login_persistence], why: "MFA method registered within 4h of the sign-in"}
   risky_signin:        {weight: 10, requires: [IdentityProtection], why: "Entra ID Protection rated the sign-in medium/high"}
 
+thresholds:
+  impossible_kmh: 900   # keep in step with MaxKmh in the tuned rule
+
+# session_replay (40) reaches the review bar on its own: a slow replay must never read as benign.
 verdicts:
   - {name: contain_recommended,   min_risk: 70}
   - {name: review,                min_risk: 40}

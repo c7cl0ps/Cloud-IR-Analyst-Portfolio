@@ -57,14 +57,16 @@ def score_alert(detection: str, alert: dict, kql_results: dict, probe_tables, ri
     d = DETECTIONS[detection]
     skipped = list(skipped or [])
     if d["uses_graph"] and not graph_sp:
-        skipped.append({"enrichment": "graph_service_principal", "missing": ["graph"]})
+        # Every tenant running this detection is meant to have the lookup, so no result is a failure.
+        skipped.append({"enrichment": "graph_service_principal", "missing": ["graph"], "error": "no result"})
+    failed = {x["enrichment"] for x in skipped if "error" in x}   # the key, not its text, marks a failure
     avail = available_sources(probe_tables, risk_populated, kql_results, graph_sp)
     facts = {"alert": alert, "graph": {"sp": graph_sp}, "kql": kql_results,
              "now": now or datetime.now(timezone.utc).isoformat()}
-    sr = score(d["model"], facts, avail, allow_auto_contain and d["can_contain"])
-    # A query that FAILED (throttling, schema drift) looks identical to "ran, found nothing".
-    # So any failure caps the outcome: never auto-benign, never auto-contain.
-    if any(x.get("error") for x in skipped):
+    sr = score(d["model"], facts, avail, allow_auto_contain and d["can_contain"], failed)
+    # Anything we meant to check and couldn't (failed lookup or query, untriaged alert) caps the
+    # outcome: never auto-benign, never auto-contain.
+    if failed:
         if sr.verdict == "likely_benign":
             sr.verdict = "review_low_visibility"
         sr.auto_contain_eligible = False

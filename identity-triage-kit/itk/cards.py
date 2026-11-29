@@ -14,13 +14,21 @@ VERDICT_LABEL = {
 }
 
 
+def blind_spots(score: dict, skipped: list[dict] | None = None) -> list[str]:
+    """Everything we couldn't check: missing sources, failed lookups/queries, untriaged alerts."""
+    spots = {m for u in score["unavailable"] for m in u["missing"]}
+    spots |= {f"{s['enrichment']} ({'not triaged' if s['error'] == 'not triaged' else 'failed'})"
+              for s in skipped or [] if "error" in s}
+    return sorted(spots) or ["none"]
+
+
 def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, skipped: list[dict],
                incident_ref: str) -> dict:
     publisher = (sp or {}).get("verifiedPublisher", {}).get("displayName") or "Unverified"
     reasons = [{"type": "TextBlock", "wrap": True, "spacing": "None",
                 "text": f"+{s['weight']}  {s['why']}" if s["weight"] > 0 else f"{s['weight']}  {s['why']}"}
                for s in score["fired"]] or [{"type": "TextBlock", "text": "No risk signals fired.", "wrap": True}]
-    blind = sorted({m for u in score["unavailable"] for m in u["missing"]}) or ["none"]
+    blind = blind_spots(score, skipped)
     return {
         "type": "AdaptiveCard", "version": "1.4",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -86,10 +94,11 @@ def accounts_section(rows: list[dict], show: int = 10) -> list[dict]:
 
 
 def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]], score: dict,
-                   recs: list[str], incident_ref: str, table: list[dict] | None = None) -> dict:
+                   recs: list[str], incident_ref: str, table: list[dict] | None = None,
+                   skipped: list[dict] | None = None) -> dict:
     """Card for recommend-only detections (spray, travel): the analyst runs the response steps,
     or approves them for an L2/IR playbook. Same layout as the OAuth card, so analysts learn one shape."""
-    blind = sorted({m for u in score["unavailable"] for m in u["missing"]}) or ["none"]
+    blind = blind_spots(score, skipped)
     why = [{"type": "TextBlock", "wrap": True, "spacing": "None", "text": f"{s['weight']:+d}  {s['why']}"}
            for s in score["fired"]]
     steps = [{"type": "TextBlock", "wrap": True, "spacing": "None", "text": f"{i}. {r}"}

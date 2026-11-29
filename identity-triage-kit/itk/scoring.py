@@ -131,7 +131,8 @@ SPRAY_SIGNALS = {
 # --- Impossible travel --------------------------------------------------------------------
 
 TRAVEL_SIGNALS = {
-    "impossible_speed": lambda f, m: True,  # the tuned rule only returns > 900 km/h pairs
+    # The rule also returns slower pairs when the session was replayed, so check the speed here.
+    "impossible_speed": lambda f, m: (_a(f, "Kmh") or 0) > m["thresholds"]["impossible_kmh"],
     "session_replay": lambda f, m: bool(_a(f, "SessionReplay")),
     "hosting_asn": lambda f, m: _a(f, "NetworkType") == "hosting",
     "unmanaged_device": lambda f, m: bool(_a(f, "UnmanagedDevice")),
@@ -161,8 +162,11 @@ def recommendations(model_name: str, result: "ScoreResult", alert: dict) -> list
     return out
 
 
-def score(model_name: str, facts: dict, available: set[str], allow_auto_contain: bool = False) -> ScoreResult:
-    """`available` = data sources we could actually query for this alert (tables + graph/mssp)."""
+def score(model_name: str, facts: dict, available: set[str], allow_auto_contain: bool = False,
+          failed_queries: set[str] = frozenset()) -> ScoreResult:
+    """`available` = data sources we could actually query for this alert (tables + graph/mssp).
+    `failed_queries` = enrichments that errored. A signal that reads one (`queries:` in the model)
+    is unavailable, unless what DID come back already fires it."""
     model = load_model(model_name)
     fns = REGISTRY[model_name]
     risk = 0
@@ -176,9 +180,14 @@ def score(model_name: str, facts: dict, available: set[str], allow_auto_contain:
         if missing:
             res.unavailable.append({"signal": sid, "missing": missing, "why": spec["why"]})
             continue
+        hit = fns[sid](facts, model)
+        broken = [q for q in spec.get("queries", []) if q in failed_queries]
+        if broken and not hit:
+            res.unavailable.append({"signal": sid, "missing": [f"{q} (failed)" for q in broken], "why": spec["why"]})
+            continue
         if w > 0:
             pos_seen += w
-        if fns[sid](facts, model):
+        if hit:
             risk += w
             res.fired.append({"signal": sid, "weight": w, "why": spec["why"]})
         else:

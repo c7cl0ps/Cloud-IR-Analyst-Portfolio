@@ -5,10 +5,10 @@ can be tested without a tenant. Every write is recorded in `calls`, in order.
 
   get_service_principal  GET    /servicePrincipals/{id}
   list_grants            GET    /oauth2PermissionGrants?$filter=clientId eq '{id}'
-  list_app_role_grants   GET    /servicePrincipals/{id}/appRoleAssignedTo
+  list_app_role_grants   GET    /servicePrincipals/{id}/appRoleAssignments
   disable_sp             PATCH  /servicePrincipals/{id}  {"accountEnabled": false}
   delete_grant           DELETE /oauth2PermissionGrants/{id}
-  delete_app_role_grant  DELETE /servicePrincipals/{id}/appRoleAssignedTo/{assignmentId}
+  delete_app_role_grant  DELETE /servicePrincipals/{id}/appRoleAssignments/{assignmentId}
   revoke_sessions        POST   /users/{id}/revokeSignInSessions
 """
 from __future__ import annotations
@@ -50,7 +50,7 @@ class MockGraph:
         self.state["oauth2PermissionGrants"] = [g for g in self.state["oauth2PermissionGrants"] if g["id"] != grant_id]
 
     def delete_app_role_grant(self, sp_id: str, assignment_id: str) -> None:
-        self.calls.append(("DELETE", f"/servicePrincipals/{sp_id}/appRoleAssignedTo/{assignment_id}", None))
+        self.calls.append(("DELETE", f"/servicePrincipals/{sp_id}/appRoleAssignments/{assignment_id}", None))
         self.state["appRoleAssignments"] = [a for a in self.state["appRoleAssignments"] if a["id"] != assignment_id]
 
     def revoke_sessions(self, user_id: str) -> None:

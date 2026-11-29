@@ -260,7 +260,7 @@ function show(i) {
     <p class="sub">Every row below is real output from these queries. Hover a label for the scenario it matches.</p>
     <div class="runs">${runs}</div>
     <h3>Triage: what the playbook does with each tuned alert</h3>
-    <p class="sub">${d.canContain ? 'Contain is available: evidence is snapshotted first, then the service principal is disabled, grants removed and sessions revoked (where the tenant consented to the containment app).'
+    <p class="sub">${d.canContain ? 'Contain is available: evidence is snapshotted first, then the service principal is disabled, grants and app roles removed and sessions revoked (where the tenant consented to the containment app).'
       : 'Recommend-only: the card proposes response steps for an analyst to approve.'}</p>
     <div class="triage"><div class="alert-list" id="alerts"></div><div id="alert-detail"></div></div>`;
   $('#alerts').innerHTML = d.alerts.map((a, j) => `<button class="alert-btn" aria-pressed="${j === 0}" data-j="${j}">

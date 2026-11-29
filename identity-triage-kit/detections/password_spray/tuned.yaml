@@ -4,6 +4,8 @@
 #  2. Cluster hosting-provider sources by ASN. Attackers rotate IPs inside one provider to stay
 #     under per-IP thresholds (the low-and-slow miss).
 #  3. Drop trusted named locations where most sign-ins succeed (office NAT on a Monday morning).
+#     A trusted source that still alerts (mostly failures) keeps its accepted accounts; some of
+#     them may be real users behind the same egress, so confirm each one.
 # It also reports which accounts had their PASSWORD ACCEPTED from the spraying source:
 # result 0, or 50074/50076 ("MFA required", which Entra only says after the password is right).
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000012
@@ -54,8 +56,6 @@ query: |
   | where DistinctUsersFailed >= MinUsers
   | extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
   | where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
-  // On a trusted network, accounts that sign in normally aren't "compromised by spray".
-  | extend PasswordAcceptedUsers = iff(OnTrustedNetwork == 1, dynamic([]), PasswordAcceptedUsers)
   | extend IPAddress = tostring(SourceIps[0])
   | project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
             NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,

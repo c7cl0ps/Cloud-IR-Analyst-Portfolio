@@ -101,7 +101,7 @@ class SprayAndTravel(unittest.TestCase):
         self.assertTrue(any("legacy" in x.lower() for x in recommendations("password_spray", r, a)))
 
     def test_session_replay_alone_outweighs_a_clean_network(self):
-        a = {"SessionReplay": True, "NetworkType": "isp", "UserPrincipalName": "u@x"}
+        a = {"SessionReplay": True, "NetworkType": "isp", "UserPrincipalName": "u@x", "Kmh": 5000}
         r = score("impossible_travel", {"alert": a, "kql": {}}, self.SIGNIN)
         self.assertGreaterEqual(r.risk, 55)
         self.assertIn("session_replay", [s["signal"] for s in r.fired])

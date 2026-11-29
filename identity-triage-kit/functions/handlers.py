@@ -8,7 +8,8 @@ POST /api/plan
 
 POST /api/score
   {"detection", "alert" (from /plan), "kqlResults": {"<name>": {row}}, "probeTables",
-   "riskPopulated", "graphSp", "skipped", "allowAutoContain", "tenantDisplay", "incident"}
+   "riskPopulated", "graphSp", "graphGrants", "graphAppRoles", "skipped", "allowAutoContain",
+   "tenantDisplay", "incident", "alertCount"}
   -> {"score", "card", "cardJson", "recommendations", "skipped", "available", "canContain", "containPlan"}
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ import yaml
 
 from itk import ROOT
 from itk.api import plan, score_alert
+from itk.cards import blind_spots
 from itk.detections import DETECTIONS, table_html
 
 
@@ -80,7 +82,8 @@ def handle_plan(body: dict) -> dict:
     return {"alert": alert, **p}
 
 
-def contain_plan(detection: str, alert: dict, graph_grants: list[dict] | None) -> list[dict]:
+def contain_plan(detection: str, alert: dict, graph_grants: list[dict] | None,
+                 app_roles: list[dict] | None = None) -> list[dict]:
     """The Graph calls the playbook should make on Contain, in order (evidence step is the
     playbook's own first action). Returned as data so the Logic App just loops over it."""
     if not DETECTIONS[detection]["can_contain"]:
@@ -92,21 +95,28 @@ def contain_plan(detection: str, alert: dict, graph_grants: list[dict] | None) -
         steps.append({"method": "DELETE", "uri": f"/v1.0/oauth2PermissionGrants/{g['id']}", "body": None})
         if g.get("principalId"):
             users.add(g["principalId"])
+    steps += [{"method": "DELETE", "uri": f"/v1.0/servicePrincipals/{sp}/appRoleAssignments/{a['id']}", "body": None}
+              for a in app_roles or []]
     steps += [{"method": "POST", "uri": f"/v1.0/users/{u}/revokeSignInSessions", "body": None} for u in sorted(users)]
     return steps
 
 
 def handle_score(body: dict) -> dict:
     _need(body, "detection", "alert", "kqlResults", "probeTables")
+    skipped = list(body.get("skipped") or [])
+    others = int(body.get("alertCount") or 1) - 1
+    if others > 0:   # the playbook triages one alert per run: say so, and let the cap apply
+        skipped.append({"enrichment": f"{others} other alert(s) in this incident", "missing": [],
+                        "error": "not triaged"})
     r = score_alert(body["detection"], body["alert"], body["kqlResults"], body["probeTables"],
-                    bool(body.get("riskPopulated")), body.get("graphSp"), body.get("skipped"),
+                    bool(body.get("riskPopulated")), body.get("graphSp"), skipped,
                     bool(body.get("allowAutoContain")), body.get("tenantDisplay", ""), body.get("incident", ""))
     r.pop("facts", None)
     d = DETECTIONS[body["detection"]]
     r["triageTableHtml"] = table_html(d["table"], r["table"] or []) if d.get("table") else ""
     r["canContain"] = r.pop("can_contain")   # HTTP API is camelCase throughout (caught by tests/test_playbook.py)
     r["cardJson"] = json.dumps(r["card"])   # Teams connector wants the card as a string
-    r["blindSpots"] = sorted({m for u in r["score"]["unavailable"] for m in u["missing"]}
-                             | {f"{s['enrichment']} (failed)" for s in r["skipped"] if s.get("error")}) or ["none"]
-    r["containPlan"] = contain_plan(body["detection"], body["alert"], body.get("graphGrants"))
+    r["blindSpots"] = blind_spots(r["score"], r["skipped"])
+    r["containPlan"] = contain_plan(body["detection"], body["alert"], body.get("graphGrants"),
+                                    body.get("graphAppRoles"))
     return r

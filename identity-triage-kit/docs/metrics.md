@@ -47,7 +47,8 @@ All numbers come from the synthetic lab (`python -m itk.metrics`), scored agains
   ticket, not a spray.
 - **Impossible travel:** the naive rule flags a corporate VPN, a real flight (540 km/h) and a mobile
   carrier geo-IP. It also double-counts each attack, flagging both the outbound and the return leg.
-  The tuned rule alerts on the anomalous leg only, and always on session replay.
+  The tuned rule drops a pair whose later leg is a compliant device (so the return leg is quiet), and always
+  alerts on session replay.
 - **Spray triage per account.** Beyond the alert counts, the spray playbook turns 67 targeted accounts
   (45 in tenant A, 22 in tenant B) into 7 that need a human. It also surfaces accounts that *failed* the spray
   but were compromised another way (u008, u012), which a spray-only view would close as "failed".

@@ -43,9 +43,9 @@ In a multi-tenant SOC these three alerts are high-volume, and they share two fai
 
 | | Naive | Tuned | Triage automation |
 |---|---|---|---|
-| OAuth consent | every consent | high-risk scopes / admin consent, minus approved apps | Publisher, reply URL, scopes, in-tenant and **cross-tenant** prevalence, SP sign-ins, Graph activity, user risk. Then **risk + confidence**, an approval card, and on Contain: evidence snapshot, disable SP, remove grants, revoke sessions |
+| OAuth consent | every consent | high-risk scopes / admin consent, minus approved apps | Publisher, reply URL, scopes, in-tenant and **cross-tenant** prevalence, SP sign-ins, Graph activity, user risk. Then **risk + confidence**, an approval card, and on Contain: evidence snapshot, disable SP, remove grants and app roles, revoke sessions |
 | Password spray | ≥10 failures per IP | distinct users per IP *or per ASN cluster*, minus trusted egress with a high success rate; flags `50074/50076` (password was right) and legacy-auth success | **Per-account triage table**: one row per targeted account with outcome (signed in / password valid / locked out / failed only), attempts, clients, and what happened next (new-country or hosting sign-ins, MFA registered), sorted worst first. The card shows the accounts that need action; the incident comment carries the full table; response steps are grouped by outcome |
-| Impossible travel | >500 km/h between sign-ins | >900 km/h, minus VPN / mobile / same compliant device, anomalous leg only; **always** alerts on session replay | New country/ASN for the user, MFA registered within 4h, Entra ID Protection risk where licensed. Recommend-only card: revoke sessions (a reset alone doesn't kill a stolen cookie), remove the rogue MFA method |
+| Impossible travel | >500 km/h between sign-ins | >900 km/h, minus VPN / mobile, and minus pairs whose later leg is a compliant device; **always** alerts on session replay, at any speed | New country/ASN for the user, MFA registered within 4h, Entra ID Protection risk where licensed. Recommend-only card: revoke sessions (a reset alone doesn't kill a stolen cookie), remove the rogue MFA method |
 
 ## See it
 
@@ -101,7 +101,7 @@ python -m itk.triage spray                            # password spray (recommen
 python -m itk.triage travel                           # impossible travel (recommend-only cards)
 python -m itk.metrics                                 # naive vs tuned against ground truth
 python tools/build_showcase.py                        # regenerate the showcase page (index.html)
-python -m unittest discover -s tests -t .              # 44 tests; 6 need the emulator, 2 the Bicep CLI
+python -m unittest discover -s tests -t .              # 76 tests; 15 need the emulator, 2 the Bicep CLI
 ```
 
 ## Deploy to Microsoft Sentinel
