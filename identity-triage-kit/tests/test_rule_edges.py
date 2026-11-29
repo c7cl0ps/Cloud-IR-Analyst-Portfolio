@@ -72,6 +72,41 @@ class PasswordSpray(unittest.TestCase):
     def test_healthy_trusted_egress_is_still_excluded(self):
         self.assertEqual(self.spray(30), [])
 
+    def test_trusted_user_on_compliant_device_is_not_an_accepted_account(self):
+        # Internal spray behind the office egress: a colleague signing in normally on a managed
+        # laptop is the user; the unmanaged success is the attacker.
+        rows = [row(3, upn=f"u{i}@x", result="50126", named=True) for i in range(12)]
+        rows += [row(2, upn="colleague@x", named=True, device="laptop"), row(2, upn="victim@x", named=True)]
+        out = run("password_spray", rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["PasswordAcceptedUsers"], ["victim@x"])
+
+    def test_external_source_ignores_device_compliance(self):
+        # Off the trusted network, any accepted password counts, managed device or not.
+        rows = [row(3, upn=f"u{i}@x", result="50126") for i in range(12)]
+        rows += [row(2, upn="victim@x", device="laptop")]
+        self.assertEqual(run("password_spray", rows)[0]["PasswordAcceptedUsers"], ["victim@x"])
+
+
+@unittest.skipUnless(K.ping(), "Kusto emulator not running")
+class PerAccountTriageTrustedNetwork(unittest.TestCase):
+    """The per-account table must not list everyone who signed in normally through the same egress."""
+
+    def test_internal_spray_table_lists_targets_not_bystanders(self):
+        from itk.runner import load_enrichments
+        rows = [row(3, upn=f"u{i}@x", result="50126", named=True) for i in range(12)]
+        rows += [row(2, upn="colleague@x", named=True, device="laptop"),   # bystander on a managed laptop
+                 row(2, upn="victim@x", named=True)]                        # attacker got in, unmanaged
+        e = next(x for x in load_enrichments("password_spray") if x.name == "per_account_triage")
+        now = datetime.now(timezone.utc)
+        q = e.render({"p_SourceIps": ["203.0.113.1"], "p_FirstSeen": now - timedelta(hours=4), "p_LastSeen": now})
+        shadow = (f"let SigninLogs = datatable({COLUMNS})[{', '.join(rows)}];\n"
+                  "let AuditLogs = datatable(TimeGenerated:datetime, OperationName:string, InitiatedBy:dynamic)[];\n")
+        out = {r["UserPrincipalName"]: r for r in K.query("tenant_a", shadow + q)}
+        self.assertNotIn("colleague@x", out)
+        self.assertEqual((out["victim@x"]["Priority"], out["victim@x"]["Outcome"]), (1, "Signed in (compromised)"))
+        self.assertEqual(sum(1 for r in out.values() if r["Outcome"] == "Failed only"), 12)
+
 
 class SlowReplayScoring(unittest.TestCase):
     def test_slow_replay_is_reviewed_and_not_called_impossible_speed(self):

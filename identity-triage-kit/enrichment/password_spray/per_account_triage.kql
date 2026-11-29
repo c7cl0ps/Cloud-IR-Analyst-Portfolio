@@ -18,14 +18,20 @@ let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange Ac
 let Targeted = SigninLogs
     | where TimeGenerated between ((p_FirstSeen - 5m) .. (p_LastSeen + 5m))
     | where IPAddress in (p_SourceIps)
+    // From a trusted network on a compliant device, a success is the real user, not the attacker
+    // (an internal spray shares the office egress with everyone who signs in normally).
+    | extend TrustedUser = tostring(NetworkLocationDetails) has "namedNetwork" and tobool(DeviceDetail.isCompliant) == true
     | summarize Attempts = count(),
+                Failures = countif(ResultType in (FailureCodes)),
                 FirstAttempt = min(TimeGenerated), LastAttempt = max(TimeGenerated),
                 LockedOut = countif(ResultType == "50053") > 0,
-                PasswordValid = countif(ResultType in (PasswordOkCodes)) > 0,
-                SignedIn = countif(ResultType == "0") > 0,
+                PasswordValid = countif(ResultType in (PasswordOkCodes) and not(TrustedUser)) > 0,
+                SignedIn = countif(ResultType == "0" and not(TrustedUser)) > 0,
                 LegacyAuth = countif(ClientAppUsed in (LegacyClients)) > 0,
                 ResultCodes = make_set(ResultType), ClientApps = make_set(ClientAppUsed)
-        by UserPrincipalName;
+        by UserPrincipalName
+    // Targeted = the spray failed against them, or got in. Not everyone who merely signed in from there.
+    | where Failures > 0 or PasswordValid or SignedIn;
 let TargetedUsers = Targeted | project UserPrincipalName;
 let HostingAsns = _GetWatchlist('NetworkClassification')
     | where tostring(WatchlistItem.NetworkType) == "hosting"

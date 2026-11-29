@@ -4,8 +4,11 @@
 #  2. Cluster hosting-provider sources by ASN. Attackers rotate IPs inside one provider to stay
 #     under per-IP thresholds (the low-and-slow miss).
 #  3. Drop trusted named locations where most sign-ins succeed (office NAT on a Monday morning).
-#     A trusted source that still alerts (mostly failures) keeps its accepted accounts; some of
-#     them may be real users behind the same egress, so confirm each one.
+#     A trusted source that still alerts (mostly failures) keeps its accepted accounts, except
+#     sign-ins from the trusted network on a compliant device: that's the user, not the attacker.
+#     Known limit: an attacker working FROM a compromised compliant device inside the trusted
+#     network is treated as the user. The spray still alerts and the account still appears
+#     in the per-account table for its failed attempts.
 # It also reports which accounts had their PASSWORD ACCEPTED from the spraying source:
 # result 0, or 50074/50076 ("MFA required", which Entra only says after the password is right).
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000012
@@ -39,6 +42,8 @@ query: |
   | where TimeGenerated > ago(lookback)
   | lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
   | extend OnTrustedNetwork = tostring(NetworkLocationDetails) has "namedNetwork"
+  // A sign-in from the trusted network on a compliant, managed device is the real user.
+  | extend TrustedUser = OnTrustedNetwork and tobool(DeviceDetail.isCompliant) == true
   | extend SourceKey = iff(NetworkType == "hosting", strcat("AS", AutonomousSystemNumber), IPAddress)
   | summarize
       FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
@@ -46,7 +51,7 @@ query: |
       Failures = countif(ResultType in (FailureCodes)),
       Successes = countif(ResultType == "0"),
       Lockouts = countif(ResultType == "50053"),
-      PasswordAcceptedUsers = make_set_if(UserPrincipalName, ResultType in (PasswordOkCodes), 50),
+      PasswordAcceptedUsers = make_set_if(UserPrincipalName, ResultType in (PasswordOkCodes) and not(TrustedUser), 50),
       LegacyAuthSuccesses = countif(ResultType == "0" and ClientAppUsed in (LegacyClients)),
       SourceIps = make_set(IPAddress, 50), DistinctIps = dcount(IPAddress),
       UserAgents = make_set(UserAgent, 10), ClientApps = make_set(ClientAppUsed, 10),

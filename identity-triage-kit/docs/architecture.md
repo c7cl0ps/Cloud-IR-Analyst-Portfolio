@@ -111,8 +111,10 @@ missing, so the code has to cope. Cross-tenant queries use `database("x")`, the 
   comment, writing evidence or acting on a decision shows in the Logic App run history only.
 - **Impossible travel** compares consecutive successful sign-ins only, needs geo-IP more than
   300 km apart (including for session replay), and trusts any compliant later device.
-- **Password spray** from a trusted network that still alerts lists every accepted account,
-  which can include real users behind the same egress.
+- **Password spray** from a trusted network that still alerts treats a sign-in on a compliant
+  device as the real user, so an attacker working from a compromised compliant device inside
+  that network isn't counted as an accepted account (the spray still alerts, and the account
+  still appears in the per-account table for its failed attempts).
 
 ## Multi-tenant design
 
