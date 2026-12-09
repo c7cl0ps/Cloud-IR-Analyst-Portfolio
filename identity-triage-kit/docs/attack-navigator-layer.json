@@ -15,10 +15,17 @@
       "color": "#2e7d32"
     },
     {
+      "techniqueID": "T1090.002",
+      "score": 1,
+      "enabled": true,
+      "comment": "Residential-proxy spray: tuned spray rule (`SourceKind = useragent`)",
+      "color": "#2e7d32"
+    },
+    {
       "techniqueID": "T1098.003",
       "score": 1,
       "enabled": true,
-      "comment": "Consent phishing: tuned rule, `IsAdminConsent`",
+      "comment": "Application permission granted by a compromised admin: tuned OAuth rule (`GrantType = application`), scoring `application_permission` | Approved app re-consented for more: tuned OAuth rule (`UnapprovedScopes`), scoring `approved_scope_creep`",
       "color": "#2e7d32"
     },
     {
@@ -32,35 +39,42 @@
       "techniqueID": "T1110.003",
       "score": 1,
       "enabled": true,
-      "comment": "Password spray: `detections/password_spray/tuned.yaml` (distinct users per source / ASN cluster)",
+      "comment": "Password spray: `detections/password_spray/tuned.yaml` (distinct users per IP, hosting ASN or user agent)",
       "color": "#2e7d32"
     },
     {
       "techniqueID": "T1114.002",
       "score": 1,
       "enabled": true,
-      "comment": "Consent phishing: `graph_activity.kql`",
+      "comment": "Consent phishing / application permission: `enrichment/oauth_consent/graph_activity.kql`, `mailbox_activity.kql`",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1114.003",
+      "score": 1,
+      "enabled": true,
+      "comment": "Post-compromise: `enrichment/impossible_travel/mailbox_rules_after.kql`, `enrichment/password_spray/candidate_mailbox_rules.kql`",
       "color": "#2e7d32"
     },
     {
       "techniqueID": "T1528",
       "score": 1,
       "enabled": true,
-      "comment": "Consent phishing: `detections/oauth_consent/tuned.yaml`",
+      "comment": "Consent phishing: `detections/oauth_consent/tuned.yaml` (`GrantType = delegated`)",
       "color": "#2e7d32"
     },
     {
       "techniqueID": "T1534",
       "score": 1,
       "enabled": true,
-      "comment": "Consent phishing: `graph_activity.kql`",
+      "comment": "Consent phishing: `enrichment/oauth_consent/graph_activity.kql`, `mailbox_activity.kql`",
       "color": "#2e7d32"
     },
     {
       "techniqueID": "T1539",
       "score": 1,
       "enabled": true,
-      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay`",
+      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay` (compared with the session's first use)",
       "color": "#2e7d32"
     },
     {
@@ -81,7 +95,14 @@
       "techniqueID": "T1557",
       "score": 1,
       "enabled": true,
-      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay`",
+      "comment": "Impossible travel / AiTM: `detections/impossible_travel/tuned.yaml` `SessionReplay` (compared with the session's first use)",
+      "color": "#2e7d32"
+    },
+    {
+      "techniqueID": "T1564.008",
+      "score": 1,
+      "enabled": true,
+      "comment": "Post-compromise: `enrichment/impossible_travel/mailbox_rules_after.kql`, `enrichment/password_spray/candidate_mailbox_rules.kql`",
       "color": "#2e7d32"
     },
     {
