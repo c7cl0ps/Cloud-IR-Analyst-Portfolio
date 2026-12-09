@@ -9,7 +9,7 @@
 //   az group create -n rg-itk-lab -l australiaeast
 //   az deployment group create -g rg-itk-lab -f infra/main.bicep -p sentinelAutomationPrincipalId=<id>
 //   python tools/build_function.py && az functionapp deployment source config-zip -g rg-itk-lab -n <func> --src dist/function.zip
-//   Then grant the Graph app roles (docs/deploy.md step 5) and authorise the Teams connection once.
+//   Then grant the Graph app roles (docs/deploy.md section 3) and authorise the Teams connection once.
 // Tear down after recording:  az group delete -n rg-itk-lab
 
 @description('Short prefix for resource names')
@@ -302,7 +302,7 @@ resource rbacResponder 'Microsoft.Authorization/roleAssignments@2022-04-01' = [f
 }]
 
 // Only the OAuth playbook writes evidence. Graph app roles are not Azure RBAC: grant them after
-// deploy with the script in docs/deploy.md (read roles to each playbook, write roles to containId).
+// deploy with the script in docs/deploy.md (read roles to the OAuth playbook, write roles to containId).
 resource rbacEvidence 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (r, i) in rules: if (deployPlaybooks && r.detection == 'oauth_consent') {
   scope: evidence
   name: guid(evidence.id, r.id, roles.storageBlobDataContributor)
