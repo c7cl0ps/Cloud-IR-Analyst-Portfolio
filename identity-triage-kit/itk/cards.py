@@ -14,6 +14,15 @@ VERDICT_LABEL = {
 }
 
 
+GRANT_LABEL = {"delegated": "Delegated (acts as the user)",
+               "application": "Application permission (no user needed)"}
+
+
+def oauth_title(alert: dict) -> str:
+    kind = "application permission" if alert.get("GrantType") == "application" else "consent"
+    return f"OAuth {kind}: {alert.get('AppDisplayName')}"
+
+
 def blind_spots(score: dict, skipped: list[dict] | None = None) -> list[str]:
     """Everything we couldn't check: missing sources, failed lookups/queries, untriaged alerts."""
     spots = {m for u in score["unavailable"] for m in u["missing"]}
@@ -22,7 +31,7 @@ def blind_spots(score: dict, skipped: list[dict] | None = None) -> list[str]:
     return sorted(spots) or ["none"]
 
 
-def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, skipped: list[dict],
+def oauth_card(org_display: str, alert: dict, sp: dict | None, score: dict, skipped: list[dict],
                incident_ref: str) -> dict:
     publisher = (sp or {}).get("verifiedPublisher", {}).get("displayName") or "Unverified"
     reasons = [{"type": "TextBlock", "wrap": True, "spacing": "None",
@@ -34,9 +43,9 @@ def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, s
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "body": [
             {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True,
-             "text": f"OAuth consent: {alert.get('AppDisplayName')}"},
+             "text": oauth_title(alert)},
             {"type": "TextBlock", "wrap": True, "spacing": "None", "isSubtle": True,
-             "text": f"{tenant_display} · {incident_ref}"},
+             "text": f"{org_display} · {incident_ref}"},
             {"type": "ColumnSet", "columns": [
                 {"type": "Column", "items": [{"type": "TextBlock", "text": "Risk", "isSubtle": True},
                                              {"type": "TextBlock", "size": "ExtraLarge", "text": str(score["risk"])}]},
@@ -48,10 +57,13 @@ def oauth_card(tenant_display: str, alert: dict, sp: dict | None, score: dict, s
                     {"type": "TextBlock", "weight": "Bolder", "wrap": True,
                      "text": VERDICT_LABEL.get(score["verdict"], score["verdict"])}]}]},
             {"type": "FactSet", "facts": [
-                {"title": "User", "value": str(alert.get("UserPrincipalName"))},
+                {"title": "Granted by", "value": str(alert.get("UserPrincipalName"))},
+                {"title": "Grant", "value": GRANT_LABEL.get(alert.get("GrantType"), str(alert.get("GrantType")))},
                 {"title": "Publisher", "value": publisher},
                 {"title": "High-risk scopes", "value": ", ".join(alert.get("HighRiskScopesGranted") or []) or "none"},
                 {"title": "Admin consent", "value": str(bool(alert.get("IsAdminConsent")))},
+                *([{"title": "Beyond approval", "value": ", ".join(alert.get("UnapprovedScopes") or [])}]
+                  if alert.get("ApprovedApp") else []),
                 {"title": "Reply URL", "value": ", ".join((sp or {}).get("replyUrls", [])) or "unknown"},
                 {"title": "Couldn't see", "value": ", ".join(blind)},
             ]},
@@ -93,7 +105,7 @@ def accounts_section(rows: list[dict], show: int = 10) -> list[dict]:
     return out
 
 
-def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]], score: dict,
+def recommend_card(title: str, org_display: str, facts: list[tuple[str, str]], score: dict,
                    recs: list[str], incident_ref: str, table: list[dict] | None = None,
                    skipped: list[dict] | None = None) -> dict:
     """Card for recommend-only detections (spray, travel): the analyst runs the response steps,
@@ -109,7 +121,7 @@ def recommend_card(title: str, tenant_display: str, facts: list[tuple[str, str]]
         "body": [
             {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": title},
             {"type": "TextBlock", "wrap": True, "spacing": "None", "isSubtle": True,
-             "text": f"{tenant_display} · {incident_ref}"},
+             "text": f"{org_display} · {incident_ref}"},
             {"type": "FactSet", "facts": [
                 {"title": "Risk", "value": str(score["risk"])},
                 {"title": "Confidence", "value": f"{int(score['confidence'] * 100)}%"},

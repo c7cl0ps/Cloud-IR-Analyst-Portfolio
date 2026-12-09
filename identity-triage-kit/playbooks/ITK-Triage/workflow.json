@@ -6,13 +6,15 @@
     "detection": { "type": "String", "metadata": { "description": "oauth_consent | password_spray | impossible_travel" } },
     "functionBaseUrl": { "type": "String" },
     "functionKey": { "type": "SecureString" },
-    "msspWorkspaceId": { "type": "String" },
-    "keyVaultName": { "type": "String" },
+    "workspaceId": { "type": "String", "metadata": { "description": "The org's Log Analytics workspace (customerId)" } },
+    "orgDisplay": { "type": "String" },
+    "allowAutoContain": { "type": "Bool", "defaultValue": false, "metadata": { "description": "Contain without waiting for an analyst when risk and confidence clear the model's bar" } },
+    "containmentEnabled": { "type": "Bool", "defaultValue": true, "metadata": { "description": "false = recommend-only: never call Graph write APIs, post the steps for an Entra admin" } },
+    "containIdentityId": { "type": "String", "metadata": { "description": "Resource ID of the user-assigned identity that holds the Graph WRITE roles (containment only)" } },
     "evidenceContainerUrl": { "type": "String" },
     "teamsGroupId": { "type": "String" },
     "teamsChannelId": { "type": "String" },
-    "q_capability_probe": { "type": "String" },
-    "q_tenant_config": { "type": "String" }
+    "q_capability_probe": { "type": "String" }
   },
   "triggers": {
     "Microsoft_Sentinel_incident": {
@@ -43,29 +45,13 @@
       "description": "The tuned rule puts every field triage needs into customDetails, so no re-query is needed",
       "inputs": "@json(first(triggerBody()?['object']?['properties']?['Alerts'])?['properties']?['additionalData']?['Custom Details'])"
     },
-    "Get_tenant_config": {
+    "Capability_probe": {
       "runAfter": { "Custom_details": [ "Succeeded" ] },
       "type": "Http",
-      "description": "TenantConfig watchlist in the MSSP workspace. No hardcoded tenant IDs anywhere.",
+      "description": "What does the workspace ingest, and is P2 risk data populated? The playbook's identity has Log Analytics Reader on it.",
       "inputs": {
         "method": "POST",
-        "uri": "https://api.loganalytics.io/v1/workspaces/@{parameters('msspWorkspaceId')}/query",
-        "body": { "query": "@{concat('let p_WorkspaceName = \"', triggerBody()?['workspaceInfo']?['WorkspaceName'], '\";', decodeUriComponent('%0A'), parameters('q_tenant_config'))}" },
-        "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
-      }
-    },
-    "Cfg": {
-      "runAfter": { "Get_tenant_config": [ "Succeeded" ] },
-      "type": "Compose",
-      "inputs": "@json(string(body('Get_tenant_config')?['tables']?[0]?['rows']?[0]?[0]))"
-    },
-    "Capability_probe": {
-      "runAfter": { "Cfg": [ "Succeeded" ] },
-      "type": "Http",
-      "description": "What does this customer ingest, and is P2 risk data populated? Lighthouse-delegated Log Analytics Reader.",
-      "inputs": {
-        "method": "POST",
-        "uri": "https://api.loganalytics.io/v1/workspaces/@{triggerBody()?['workspaceId']}/query",
+        "uri": "https://api.loganalytics.io/v1/workspaces/@{parameters('workspaceId')}/query",
         "body": { "query": "@parameters('q_capability_probe')" },
         "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
       }
@@ -78,29 +64,15 @@
     "If_graph_lookup": {
       "runAfter": { "Probe": [ "Succeeded" ] },
       "type": "If",
-      "description": "Only OAuth consent needs Graph. Uses the MSSP multi-tenant app the customer consented to (cert in Key Vault).",
+      "description": "Only OAuth needs Graph. Read calls use the playbook's own system-assigned identity, which holds the Graph READ roles only.",
       "expression": { "and": [ { "equals": [ "@parameters('detection')", "oauth_consent" ] } ] },
       "actions": {
-        "Get_graph_cert": {
-          "type": "Http",
-          "inputs": {
-            "method": "GET",
-            "uri": "https://@{parameters('keyVaultName')}.vault.azure.net/secrets/@{outputs('Cfg')?['KeyVaultCertName']}?api-version=7.4",
-            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://vault.azure.net" }
-          },
-          "runtimeConfiguration": { "secureData": { "properties": [ "outputs" ] } }
-        },
         "Get_service_principal": {
-          "runAfter": { "Get_graph_cert": [ "Succeeded" ] },
           "type": "Http",
           "inputs": {
             "method": "GET",
             "uri": "https://graph.microsoft.com/v1.0/servicePrincipals/@{outputs('Custom_details')?['SpObjectId'][0]}?$select=id,appId,displayName,appOwnerOrganizationId,verifiedPublisher,replyUrls,accountEnabled,createdDateTime",
-            "authentication": {
-              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
-              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
-              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
-            }
+            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://graph.microsoft.com" }
           }
         },
         "Get_grants": {
@@ -109,11 +81,7 @@
           "inputs": {
             "method": "GET",
             "uri": "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?$filter=clientId eq '@{outputs('Custom_details')?['SpObjectId'][0]}'",
-            "authentication": {
-              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
-              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
-              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
-            }
+            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://graph.microsoft.com" }
           }
         },
         "Set_graphSp": {
@@ -133,11 +101,7 @@
           "inputs": {
             "method": "GET",
             "uri": "https://graph.microsoft.com/v1.0/servicePrincipals/@{outputs('Custom_details')?['SpObjectId'][0]}/appRoleAssignments",
-            "authentication": {
-              "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
-              "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
-              "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
-            }
+            "authentication": { "type": "ManagedServiceIdentity", "audience": "https://graph.microsoft.com" }
           }
         },
         "Set_graphAppRoles": {
@@ -159,7 +123,7 @@
     "Plan": {
       "runAfter": { "If_graph_lookup": [ "Succeeded", "Failed", "TimedOut" ], "Record_graph_failure": [ "Succeeded", "Skipped" ] },
       "type": "Http",
-      "description": "Function decides which enrichment KQL to run for what this tenant ingests (itk.api.plan)",
+      "description": "Function decides which enrichment KQL to run for what the workspace ingests (itk.api.plan)",
       "inputs": {
         "method": "POST",
         "uri": "@{parameters('functionBaseUrl')}/api/plan",
@@ -167,8 +131,7 @@
         "body": {
           "detection": "@parameters('detection')",
           "customDetails": "@outputs('Custom_details')",
-          "probeTables": "@outputs('Probe')?['tables']",
-          "workspaceIds": "@outputs('Cfg')?['AllWorkspaceIds']"
+          "probeTables": "@outputs('Probe')?['tables']"
         }
       },
       "runtimeConfiguration": { "secureData": { "properties": [ "inputs" ] } }
@@ -183,7 +146,7 @@
           "type": "Http",
           "inputs": {
             "method": "POST",
-            "uri": "https://api.loganalytics.io/v1/workspaces/@{if(equals(items('For_each_query')?['scope'], 'mssp'), parameters('msspWorkspaceId'), triggerBody()?['workspaceId'])}/query",
+            "uri": "https://api.loganalytics.io/v1/workspaces/@{parameters('workspaceId')}/query",
             "body": { "query": "@items('For_each_query')?['kqlPacked']" },
             "authentication": { "type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io" }
           }
@@ -228,8 +191,8 @@
           "graphAppRoles": "@variables('graphAppRoles')",
           "alertCount": "@length(triggerBody()?['object']?['properties']?['Alerts'])",
           "skipped": "@union(body('Plan')?['skipped'], variables('skipped'))",
-          "allowAutoContain": "@equals(toLower(string(outputs('Cfg')?['AllowAutoContain'])), 'true')",
-          "tenantDisplay": "@{outputs('Cfg')?['DisplayName']}",
+          "allowAutoContain": "@parameters('allowAutoContain')",
+          "orgDisplay": "@parameters('orgDisplay')",
           "incident": "@{triggerBody()?['object']?['properties']?['incidentNumber']}"
         }
       },
@@ -238,7 +201,7 @@
     "Comment_failure": {
       "runAfter": { "Score": [ "Failed", "Skipped", "TimedOut" ] },
       "type": "ApiConnection",
-      "description": "Any failure before scoring (config, probe, Plan, queries, Score) ends up here, so the incident never just sits silent",
+      "description": "Any failure before scoring (probe, Plan, queries, Score) ends up here, so the incident never just sits silent",
       "inputs": {
         "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
         "method": "post", "path": "/Incidents/Comment",
@@ -270,7 +233,7 @@
     "If_auto_contain": {
       "runAfter": { "Comment_triage": [ "Succeeded" ] },
       "type": "If",
-      "description": "Auto-contain only if the tenant opted in AND risk/confidence clear the model's bar. Default: a human decides.",
+      "description": "Auto-contain only if the org opted in (allowAutoContain) AND risk/confidence clear the model's bar. Default: a human decides.",
       "expression": { "and": [ { "equals": [ "@body('Score')?['score']?['auto_contain_eligible']", true ] } ] },
       "actions": {
         "Decide_auto": { "type": "SetVariable", "inputs": { "name": "decision", "value": "contain" } }
@@ -317,10 +280,10 @@
           "actions": {
             "If_can_contain": {
               "type": "If",
-              "description": "Needs: a detection that supports containment AND the customer consented to the containment app",
+              "description": "Needs: a detection that supports containment AND containmentEnabled (the containment identity has its Graph roles)",
               "expression": { "and": [
                 { "equals": [ "@body('Score')?['canContain']", true ] },
-                { "equals": [ "@toLower(string(outputs('Cfg')?['ContainmentAppConsented']))", "true" ] } ] },
+                { "equals": [ "@parameters('containmentEnabled')", true ] } ] },
               "actions": {
                 "Evidence_snapshot": {
                   "type": "Http",
@@ -358,9 +321,8 @@
                         "uri": "https://graph.microsoft.com@{items('Run_contain_plan')?['uri']}",
                         "body": "@items('Run_contain_plan')?['body']",
                         "authentication": {
-                          "type": "ActiveDirectoryOAuth", "tenant": "@{outputs('Cfg')?['TenantId']}",
-                          "audience": "https://graph.microsoft.com", "clientId": "@{outputs('Cfg')?['GraphAppClientId']}",
-                          "pfx": "@{body('Get_graph_cert')?['value']}", "password": ""
+                          "type": "ManagedServiceIdentity", "identity": "@parameters('containIdentityId')",
+                          "audience": "https://graph.microsoft.com"
                         }
                       }
                     }
@@ -380,12 +342,12 @@
               "else": { "actions": {
                 "Comment_recommend_only": {
                   "type": "ApiConnection",
-                  "description": "Graceful degradation: no containment consent -> hand the exact steps to a human",
+                  "description": "Recommend-only fallback (containmentEnabled=false): hand the exact steps to an Entra admin",
                   "inputs": {
                     "host": { "connection": { "name": "@parameters('$connections')['azuresentinel']['connectionId']" } },
                     "method": "post", "path": "/Incidents/Comment",
                     "body": { "incidentArmId": "@triggerBody()?['object']?['id']",
-                              "message": "<p><b>Contain approved, but automated containment isn't available for this tenant/detection.</b> Hand these steps to the customer's admin:</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p><pre>@{string(body('Score')?['containPlan'])}</pre>" }
+                              "message": "<p><b>Contain approved, but automated containment is off for this detection or this playbook (recommend-only).</b> Hand these steps to an Entra admin:</p><p>@{join(body('Score')?['recommendations'], '<br/>')}</p><pre>@{string(body('Score')?['containPlan'])}</pre>" }
                   }
                 }
               } }

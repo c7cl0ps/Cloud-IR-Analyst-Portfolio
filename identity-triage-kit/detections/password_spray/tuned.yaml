@@ -1,9 +1,14 @@
-# Tuned rule. Three changes from the naive version, each fixing a real failure mode:
+# Tuned rule. Each change from the naive version fixes a real failure mode:
 #  1. Count DISTINCT USERS, not failures. One account failing 40 times is a stale credential,
 #     not a spray.
 #  2. Cluster hosting-provider sources by ASN. Attackers rotate IPs inside one provider to stay
 #     under per-IP thresholds (the low-and-slow miss).
-#  3. Drop trusted named locations where most sign-ins succeed (office NAT on a Monday morning).
+#  3. Cluster residential-proxy sources by user agent. A proxy network gives every attempt a
+#     different consumer-ISP address, so there's no IP or ASN to count on. Failures from IPs that
+#     have NEVER had a sign-in from one of the org's compliant devices (14 days) are grouped by
+#     user agent instead: the spray kit sends the same string from every exit. Home and office
+#     IPs are excluded by that history, so phones retrying an old password don't cluster.
+#  4. Drop trusted named locations where most sign-ins succeed (office NAT on a Monday morning).
 #     A trusted source that still alerts (mostly failures) keeps its accepted accounts, except
 #     sign-ins from the trusted network on a compliant device: that's the user, not the attacker.
 #     Known limit: an attacker working FROM a compromised compliant device inside the trusted
@@ -11,12 +16,15 @@
 #     in the per-account table for its failed attempts.
 # It also reports which accounts had their PASSWORD ACCEPTED from the spraying source:
 # result 0, or 50074/50076 ("MFA required", which Entra only says after the password is right).
+# Known limit of 3: a kit that randomises its user agent per attempt defeats the cluster. Then
+# the per-account view (many users, one failure each, from never-trusted IPs) is the next step.
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000012
-name: "[ITK] Password spray: distinct users per source / ASN cluster"
+name: "[ITK] Password spray: distinct users per source, ASN or user-agent cluster"
 description: |
   Ten or more distinct users failing with bad-password codes from one source over 24h, where a
-  source is an IP, or an entire ASN for hosting providers. Trusted named locations with a
-  healthy success ratio are excluded. Lists accounts whose password was accepted.
+  source is an IP, an entire ASN for hosting providers, or a user agent shared across IPs that
+  have never had a sign-in from a compliant device (residential proxies). Trusted named
+  locations with a healthy success ratio are excluded. Lists accounts whose password was accepted.
 severity: Medium
 status: Available
 kind: Scheduled
@@ -24,13 +32,14 @@ requiredDataConnectors:
   - connectorId: AzureActiveDirectory
     dataTypes: [SigninLogs]
 queryFrequency: 1h
-queryPeriod: 1d
+queryPeriod: 14d
 triggerOperator: gt
 triggerThreshold: 0
 tactics: [CredentialAccess, InitialAccess]
-relevantTechniques: [T1110.003, T1078.004]
+relevantTechniques: [T1110.003, T1078.004, T1090.002]
 query: |
   let lookback = 1d;
+  let history = 14d;    // how far back "this IP has been used by a managed device" looks
   let MinUsers = 10;
   let FailureCodes = dynamic(["50126", "50053", "50055", "50056"]);
   let PasswordOkCodes = dynamic(["0", "50074", "50076", "50079", "50072"]);
@@ -38,13 +47,23 @@ query: |
                                "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
   let Nets = _GetWatchlist('NetworkClassification')
       | project Asn = toint(SearchKey), NetworkType = tostring(WatchlistItem.NetworkType);
+  // IPs the org's own compliant devices have signed in from: offices, homes, the VPN.
+  let KnownGoodIps = SigninLogs
+      | where TimeGenerated > ago(history)
+      | where ResultType == "0" and tobool(DeviceDetail.isCompliant) == true
+      | distinct IPAddress
+      | extend KnownGood = true;
   SigninLogs
   | where TimeGenerated > ago(lookback)
   | lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
+  | lookup kind=leftouter KnownGoodIps on IPAddress
   | extend OnTrustedNetwork = tostring(NetworkLocationDetails) has "namedNetwork"
   // A sign-in from the trusted network on a compliant, managed device is the real user.
   | extend TrustedUser = OnTrustedNetwork and tobool(DeviceDetail.isCompliant) == true
-  | extend SourceKey = iff(NetworkType == "hosting", strcat("AS", AutonomousSystemNumber), IPAddress)
+  | extend SourceKey = case(
+        NetworkType == "hosting", strcat("AS", AutonomousSystemNumber),
+        isnull(KnownGood) and not(OnTrustedNetwork) and isnotempty(UserAgent), strcat("UA:", hash_sha256(UserAgent)),
+        IPAddress)
   | summarize
       FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
       DistinctUsersFailed = dcountif(UserPrincipalName, ResultType in (FailureCodes)),
@@ -61,8 +80,10 @@ query: |
   | where DistinctUsersFailed >= MinUsers
   | extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
   | where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
+  | extend SourceKind = case(SourceKey startswith "AS", "hosting ASN", SourceKey startswith "UA:", "user-agent cluster", "single IP"),
+           SourceKey = iff(SourceKey startswith "UA:", strcat("UA:", substring(SourceKey, 3, 12)), SourceKey)
   | extend IPAddress = tostring(SourceIps[0])
-  | project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
+  | project FirstSeen, LastSeen, SourceKey, SourceKind, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
             NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,
             LegacyAuthSuccesses, UserAgents, ClientApps
 entityMappings:
@@ -75,6 +96,7 @@ customDetails:
   FirstSeen: FirstSeen
   LastSeen: LastSeen
   SourceKey: SourceKey
+  SourceKind: SourceKind
   SourceIps: SourceIps
   IPAddress: IPAddress
   Asn: AutonomousSystemNumber
@@ -84,6 +106,7 @@ customDetails:
   PwdAcceptedUsers: PasswordAcceptedUsers
   LegacySuccesses: LegacyAuthSuccesses
   ClientApps: ClientApps
+  UserAgents: UserAgents
 alertDetailsOverride:
   alertDisplayNameFormat: "Password spray from {{SourceKey}}: {{DistinctUsersFailed}} users"
 incidentConfiguration:
@@ -94,4 +117,4 @@ incidentConfiguration:
     lookbackDuration: 1d
     matchingMethod: Selected
     groupByCustomDetails: [SourceKey]
-version: 1.0.0
+version: 1.1.0

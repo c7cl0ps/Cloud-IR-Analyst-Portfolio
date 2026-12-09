@@ -5,17 +5,18 @@ import unittest
 from functions.handlers import BadRequest, contain_plan, handle_plan, handle_score, normalize_alert
 
 OAUTH_DETAILS = {  # shaped like Sentinel's "Custom Details": every value a list of strings
-    "ConsentTime": ["2026-11-28T00:00:00Z"], "User": ["u033@tenant-a.example"], "AppName": ["Doc Viewer Secure"],
-    "AppId": ["11111111-2222-4333-8444-555555555555"], "SpObjectId": ["sp-1"], "IsAdminConsent": ["false"],
-    "Scopes": ['["openid","offline_access","Mail.Read","Mail.Send"]'],
-    "HighRiskScopes": ['["Mail.Read","Mail.Send"]'],
+    "ConsentTime": ["2026-11-28T00:00:00Z"], "User": ["u033@harbourline.example"], "AppName": ["Doc Viewer Secure"],
+    "AppId": ["11111111-2222-4333-8444-555555555555"], "SpObjectId": ["sp-1"], "GrantType": ["delegated"],
+    "IsAdminConsent": ["false"], "Scopes": ['["openid","offline_access","Mail.Read","Mail.Send"]'],
+    "HighRiskScopes": ['["Mail.Read","Mail.Send"]'], "ApprovedApp": ["false"],
+    "UnapprovedScopes": ['["mail.read","mail.send"]'],
 }
 
 
 class Handlers(unittest.TestCase):
     def test_normalize_undoes_sentinel_stringification(self):
         a = normalize_alert("oauth_consent", OAUTH_DETAILS)
-        self.assertEqual(a["UserPrincipalName"], "u033@tenant-a.example")   # key renamed back to column
+        self.assertEqual(a["UserPrincipalName"], "u033@harbourline.example")   # key renamed back to column
         self.assertIs(a["IsAdminConsent"], False)
         self.assertEqual(a["HighRiskScopesGranted"], ["Mail.Read", "Mail.Send"])
 
@@ -34,15 +35,15 @@ class Handlers(unittest.TestCase):
             normalize_alert("oauth_consent", {"AppId": ["x"]})
         self.assertIn("out of date", str(cm.exception))
 
-    def test_plan_builds_workspace_union_and_skips_by_ingestion(self):
+    def test_plan_skips_by_ingestion_and_queries_one_workspace(self):
         out = handle_plan({"detection": "oauth_consent", "customDetails": OAUTH_DETAILS,
-                           "probeTables": ["AuditLogs"], "workspaceIds": ["ws-1", "ws-2"]})
+                           "probeTables": ["AuditLogs", "SigninLogs", "OfficeActivity"]})
         names = {q["name"] for q in out["queries"]}
-        self.assertIn("cross_tenant_prevalence", names)
-        self.assertNotIn("graph_activity", names)
-        cross = next(q for q in out["queries"] if q["name"] == "cross_tenant_prevalence")
-        self.assertIn('workspace("ws-2").AuditLogs', cross["kql"])
+        self.assertEqual(names, {"org_prevalence", "mailbox_activity", "user_signin_context"})
         self.assertIn("MicrosoftGraphActivityLogs", {m for s in out["skipped"] for m in s["missing"]})
+        for q in out["queries"]:   # no cross-workspace query: the playbook runs everything in its own workspace
+            self.assertNotIn("workspace(", q["kql"])
+            self.assertEqual(set(q), {"name", "returns", "kql", "kqlPacked"})
 
     def test_score_returns_card_string_and_contain_plan_in_order(self):
         alert = normalize_alert("oauth_consent", OAUTH_DETAILS)
@@ -57,9 +58,9 @@ class Handlers(unittest.TestCase):
                                                   "HighRiskScopes": ["[]"]})
         sp = {"replyUrls": [], "verifiedPublisher": {"verifiedPublisherId": "x"}}
         base = {"detection": "oauth_consent", "alert": alert, "probeTables": ["AuditLogs"], "graphSp": sp,
-                "kqlResults": {"cross_tenant_prevalence": {"MsspTenantsWithApp": 5}}}
+                "kqlResults": {"org_prevalence": {"OrgConsentingUsers": 5}}}
         ok = handle_score(base)["score"]["verdict"]
-        failed = handle_score({**base, "skipped": [{"enrichment": "tenant_prevalence", "missing": [],
+        failed = handle_score({**base, "skipped": [{"enrichment": "user_signin_context", "missing": [],
                                                     "error": "HTTP 429"}]})["score"]["verdict"]
         self.assertNotEqual(failed, "likely_benign")
         self.assertEqual(failed, "review_low_visibility" if ok == "likely_benign" else ok)

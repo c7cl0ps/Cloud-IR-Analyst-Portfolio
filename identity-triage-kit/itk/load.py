@@ -1,8 +1,10 @@
-"""Generate synthetic data and load it into the Kusto emulator: one database per tenant.
+"""Generate synthetic data and load it into the Kusto emulator: one database per ingestion profile.
 
-A tenant database only gets the tables that tenant ingests. So a query for, say,
-MicrosoftGraphActivityLogs against tenant_b fails exactly as it would in a real workspace that
-doesn't ingest it, and the kit has to handle it.
+`harbourline` is the organisation's workspace as configured (baseline + optional sources).
+`harbourline_baseline` is the same week with the optional sources switched off. A database
+only gets the tables its profile ingests, so a query for, say, MicrosoftGraphActivityLogs
+against the baseline profile fails exactly as it would in a real workspace that doesn't ingest
+it, and the kit has to handle it.
 
 Usage: python -m itk.load
 """
@@ -50,11 +52,13 @@ def load(k: Kusto | None = None) -> None:
         raise SystemExit("Kusto emulator not reachable. Run: docker compose -f kusto/docker-compose.yml up -d")
     out = generate()
     # The generator's own list is authoritative (a stale folder on disk must never be loaded).
-    current = set(json.loads((out / "ground_truth.json").read_text())["tenants"])
+    truth = json.loads((out / "ground_truth.json").read_text())
+    current = set(truth["profiles"])
     for row in k.mgmt("NetDefaultDB", ".show databases"):
         name = row.get("DatabaseName", "")
-        if name.startswith("tenant_") and name not in current:
-            k.mgmt("NetDefaultDB", f".drop database {name} ifexists")   # tenant removed from tenants.yaml
+        stale = name.startswith("tenant_") or (name.startswith(truth["tenant"]) and name not in current)
+        if stale:   # an old multi-tenant database, or a profile removed from tenants.yaml
+            k.mgmt("NetDefaultDB", f".drop database {name} ifexists")
             print(f"dropped stale database {name}")
     for tdir in sorted(out / t for t in current):
         db = tdir.name

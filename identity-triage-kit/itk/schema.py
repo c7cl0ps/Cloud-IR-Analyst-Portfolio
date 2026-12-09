@@ -37,8 +37,17 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("RequestMethod", "string"), ("RequestUri", "string"),
         ("ResponseStatusCode", "int"), ("IPAddress", "string"),
     ],
+    # Microsoft 365 audit (Office 365 connector, free to ingest): mailbox access, sends and
+    # inbox-rule changes. Baseline in this kit: it's what still shows mailbox abuse when
+    # MicrosoftGraphActivityLogs isn't ingested.
+    "OfficeActivity": [
+        ("TimeGenerated", "datetime"), ("TenantId", "string"),
+        ("RecordType", "string"), ("Operation", "string"), ("OfficeWorkload", "string"),
+        ("UserId", "string"), ("ClientIP", "string"), ("ClientAppId", "string"),
+        ("MailboxOwnerUPN", "string"), ("ResultStatus", "string"), ("Parameters", "string"),
+    ],
     # Every Log Analytics workspace has Usage. We use it as the capability probe:
-    # "which tables does this tenant actually ingest?"
+    # "which tables does this workspace actually ingest?"
     "Usage": [
         ("TimeGenerated", "datetime"), ("DataType", "string"),
         ("Quantity", "real"), ("IsBillable", "bool"),

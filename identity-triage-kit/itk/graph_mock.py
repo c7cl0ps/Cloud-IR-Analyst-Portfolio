@@ -1,4 +1,4 @@
-"""Mock Microsoft Graph for one tenant, backed by synthetic/output/graph_fixtures.json.
+"""Mock Microsoft Graph for the org's tenant, backed by synthetic/output/graph_fixtures.json.
 
 The method names map 1:1 to the Graph calls the Logic App makes, so the containment logic
 can be tested without a tenant. Every write is recorded in `calls`, in order.

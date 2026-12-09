@@ -1,0 +1,12 @@
+# Response settings for the one organisation the SOC protects. Read by the local CLI
+# (itk.triage). In Sentinel the same settings are playbook parameters set in infra/main.bicep,
+# so the deployed playbook and the local run can't disagree silently: tests compare them.
+display: Harbourline Group (fictional)
+workspace: harbourline            # local Kusto database = the Sentinel workspace
+# Recommend-only fallback. false = the playbook never calls Graph write APIs: on Contain it posts
+# the exact steps for an Entra admin instead. Use it until the containment identity has been
+# granted its Graph roles (docs/deploy.md), or if the org's change process wants a human to click.
+containment_enabled: true
+# Auto-contain without waiting for an analyst, when risk and confidence both clear the model's
+# auto_contain bar (oauth_consent only). Off by default: a human decides.
+allow_auto_contain: false

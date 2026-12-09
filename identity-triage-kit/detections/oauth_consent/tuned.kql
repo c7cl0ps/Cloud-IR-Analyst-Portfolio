@@ -1,38 +1,64 @@
-// [ITK] OAuth consent with high-risk scopes or admin consent
+// [ITK] OAuth: high-risk consent or application permission
 // GENERATED from tuned.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
 // Runs every 1h over the last 1h in Sentinel.
-// MITRE: T1528, T1098
+// MITRE: T1528, T1098.003
 
 let lookback = 1h;
-// Delegated scopes that give mailbox, file or directory-write access. Case matters for
-// set_intersect(); Graph scope names are emitted in this canonical case.
+// Scopes / app roles that give mailbox, file or directory-write access, lower-cased: Graph
+// treats scope names case-insensitively, so the comparison must too.
 let HighRiskScopes = dynamic([
-    "Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite",
-    "Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All",
-    "Sites.FullControl.All", "Directory.ReadWrite.All", "User.ReadWrite.All",
-    "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All",
-    "RoleManagement.ReadWrite.Directory", "EWS.AccessAsUser.All", "full_access_as_user",
-    "Contacts.ReadWrite", "Notes.ReadWrite.All", "Chat.Read", "ChannelMessage.Read.All"]);
-let ApprovedApps = _GetWatchlist('ApprovedApps') | project AppId = tostring(SearchKey);
-AuditLogs
-| where TimeGenerated > ago(lookback)
-| where OperationName == "Consent to application" and Result =~ "success"
-| extend Target = TargetResources[0]
-| extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
-// modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
-// read properties by name instead of relying on array position.
-| mv-apply p = Target.modifiedProperties on (
-    summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
-| mv-apply d = AdditionalDetails on (
-    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
-| extend AppId = tostring(Details.AppId),
-         IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
-         Permissions = tostring(Props["ConsentAction.Permissions"])
-| extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
-| extend HighRiskScopesGranted = set_intersect(Scopes, HighRiskScopes)
-| where array_length(HighRiskScopesGranted) > 0 or IsAdminConsent
-| join kind=leftanti ApprovedApps on AppId
-| extend UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName),
+    "mail.read", "mail.readwrite", "mail.send", "mail.readbasic.all", "mail.read.shared",
+    "mail.readwrite.shared", "mail.send.shared", "mailboxsettings.readwrite",
+    "files.read.all", "files.readwrite", "files.readwrite.all", "sites.read.all", "sites.readwrite.all",
+    "sites.fullcontrol.all", "directory.readwrite.all", "user.readwrite.all",
+    "application.readwrite.all", "approleassignment.readwrite.all",
+    "rolemanagement.readwrite.directory", "ews.accessasuser.all", "full_access_as_user",
+    "full_access_as_app", "contacts.readwrite", "notes.readwrite.all", "chat.read", "chat.read.all",
+    "channelmessage.read.all"]);
+let ApprovedApps = _GetWatchlist('ApprovedApps')
+    | project AppId = tostring(SearchKey), Approved = true,
+              ApprovedScopes = split(tolower(tostring(WatchlistItem.ApprovedScopes)), " ");
+// Path 1: delegated consent (a user, or an admin for everyone) through the consent prompt.
+let Consents = AuditLogs
+    | where TimeGenerated > ago(lookback)
+    | where OperationName == "Consent to application" and Result =~ "success"
+    | extend Target = TargetResources[0]
+    | extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
+    // modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
+    // read properties by name instead of relying on array position.
+    | mv-apply p = Target.modifiedProperties on (
+        summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
+    | mv-apply d = AdditionalDetails on (
+        summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+    | extend AppId = tostring(Details.AppId),
+             IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
+             Permissions = tostring(Props["ConsentAction.Permissions"])
+    | extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
+    | extend GrantType = "delegated";
+// Path 2: an application permission (app role) granted straight to a service principal, by
+// an admin in the portal or through the Graph API. Values arrive wrapped in quotes.
+let AppRoles = AuditLogs
+    | where TimeGenerated > ago(lookback)
+    | where OperationName == "Add app role assignment to service principal" and Result =~ "success"
+    | mv-apply p = TargetResources[0].modifiedProperties on (
+        summarize Props = make_bag(bag_pack(tostring(p.displayName), trim(@'"', tostring(p.newValue)))))
+    | extend AppId = tostring(Props["ServicePrincipal.AppId"]),
+             SpObjectId = tostring(Props["ServicePrincipal.ObjectID"]),
+             AppDisplayName = tostring(Props["ServicePrincipal.DisplayName"]),
+             Scopes = pack_array(tostring(Props["AppRole.Value"])),
+             IsAdminConsent = true, GrantType = "application";
+union Consents, AppRoles
+| mv-apply s = Scopes to typeof(string) on (
+    summarize HighRiskScopesGranted = make_set_if(s, tolower(s) in (HighRiskScopes)),
+              HighRiskLower = make_set_if(tolower(s), tolower(s) in (HighRiskScopes)))
+| lookup kind=leftouter ApprovedApps on AppId
+| extend ApprovedApp = coalesce(Approved, false)
+| extend UnapprovedScopes = iff(ApprovedApp, set_difference(HighRiskLower, ApprovedScopes), HighRiskLower)
+// Approved apps: alert only on high-risk scopes beyond the approval. Others: any high-risk
+// scope, or any delegated admin consent (tenant-wide blast radius).
+| where iff(ApprovedApp, array_length(UnapprovedScopes) > 0,
+            array_length(HighRiskScopesGranted) > 0 or (IsAdminConsent and GrantType == "delegated"))
+| extend UserPrincipalName = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
          InitiatorIp = tostring(InitiatedBy.user.ipAddress)
 | project TimeGenerated, UserPrincipalName, InitiatorIp, AppDisplayName, AppId, SpObjectId,
-          IsAdminConsent, Scopes, HighRiskScopesGranted, CorrelationId
+          GrantType, IsAdminConsent, Scopes, HighRiskScopesGranted, ApprovedApp, UnapprovedScopes, CorrelationId

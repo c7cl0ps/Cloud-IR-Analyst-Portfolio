@@ -5,33 +5,47 @@
 
 let lookback = 1d;
 let MaxKmh = 900;
+let RiskyLegKmh = 500;   // later leg from a hosting ASN or a legacy-auth client
 let ExplainingNets = dynamic(["corporate-vpn", "mobile"]);
 let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange ActiveSync",
                              "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
 let Nets = _GetWatchlist('NetworkClassification')
     | project Asn = toint(SearchKey), NetworkType = tostring(WatchlistItem.NetworkType);
-SigninLogs
-| where TimeGenerated > ago(lookback)
-| where ResultType == "0"
-| lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
-| extend Lat = toreal(LocationDetails.geoCoordinates.latitude), Lon = toreal(LocationDetails.geoCoordinates.longitude),
-         Country = tostring(LocationDetails.countryOrRegion),
-         DeviceId = tostring(DeviceDetail.deviceId), Compliant = tobool(DeviceDetail.isCompliant)
+let Signins = SigninLogs
+    | where TimeGenerated > ago(lookback)
+    | where ResultType == "0"
+    | lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
+    | extend Lat = toreal(LocationDetails.geoCoordinates.latitude), Lon = toreal(LocationDetails.geoCoordinates.longitude),
+             Country = tostring(LocationDetails.countryOrRegion),
+             DeviceId = tostring(DeviceDetail.deviceId), Compliant = tobool(DeviceDetail.isCompliant);
+// Where each session was first issued (its first successful sign-in in the window).
+let SessionOrigin = Signins
+    | where isnotempty(SessionId)
+    | summarize arg_min(TimeGenerated, Lat, Lon, Country, IPAddress) by SessionId
+    | project SessionId, OTime = TimeGenerated, OLat = Lat, OLon = Lon, OCountry = Country, OIp = IPAddress;
+Signins
 | sort by UserPrincipalName asc, TimeGenerated asc
 | extend PrevUser = prev(UserPrincipalName), PrevTime = prev(TimeGenerated), PrevLat = prev(Lat),
          PrevLon = prev(Lon), PrevCountry = prev(Country), PrevIp = prev(IPAddress),
-         PrevNet = prev(NetworkType), PrevSession = prev(SessionId)
+         PrevNet = prev(NetworkType)
 | where UserPrincipalName == PrevUser
+| lookup kind=leftouter SessionOrigin on SessionId
+| extend SessionReplay = isnotempty(SessionId) and TimeGenerated > OTime
+                         and geo_distance_2points(OLon, OLat, Lon, Lat) / 1000.0 > 300
+// A replay is measured from where the session was issued; anything else from the previous sign-in.
+| extend PrevTime = iff(SessionReplay, OTime, PrevTime), PrevLat = iff(SessionReplay, OLat, PrevLat),
+         PrevLon = iff(SessionReplay, OLon, PrevLon), PrevCountry = iff(SessionReplay, OCountry, PrevCountry),
+         PrevIp = iff(SessionReplay, OIp, PrevIp)
 | extend Km = geo_distance_2points(PrevLon, PrevLat, Lon, Lat) / 1000.0,
          Hours = max_of(datetime_diff('second', TimeGenerated, PrevTime) / 3600.0, 1.0 / 60)
 | extend Kmh = Km / Hours
 | where Km > 300
 | extend ExplainedByNetwork = NetworkType in (ExplainingNets) or PrevNet in (ExplainingNets),
-         SessionReplay = isnotempty(SessionId) and SessionId == PrevSession,
          UnmanagedDevice = isempty(DeviceId),
          LegacyAuth = ClientAppUsed in (LegacyClients)
 | extend CompliantLaterLeg = isnotempty(DeviceId) and Compliant == true
-| where SessionReplay or (Kmh > MaxKmh and not(ExplainedByNetwork) and not(CompliantLaterLeg))
+| extend SpeedLimit = iff(NetworkType == "hosting" or LegacyAuth, RiskyLegKmh, MaxKmh)
+| where SessionReplay or (Kmh > SpeedLimit and not(ExplainedByNetwork) and not(CompliantLaterLeg))
 | project TimeGenerated, UserPrincipalName, IPAddress, PrevIp, Country, PrevCountry,
           AutonomousSystemNumber, NetworkType, Km = round(Km), Kmh = round(Kmh), SessionReplay,
           UnmanagedDevice, LegacyAuth, ClientAppUsed, RiskLevelDuringSignIn, UserAgent

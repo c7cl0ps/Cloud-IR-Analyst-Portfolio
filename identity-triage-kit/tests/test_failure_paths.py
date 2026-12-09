@@ -11,7 +11,7 @@ from tests.test_playbook import WF, walk_actions
 
 BENIGN_APP = {"AppDisplayName": "Calendar Helper", "UserPrincipalName": "u@x", "Scopes": ["User.Read"],
               "HighRiskScopesGranted": [], "IsAdminConsent": False, "SpObjectId": "sp-1"}
-EVERYTHING = ["AuditLogs", "SigninLogs", "AADServicePrincipalSignInLogs", "MicrosoftGraphActivityLogs"]
+EVERYTHING = ["AuditLogs", "SigninLogs", "OfficeActivity", "AADServicePrincipalSignInLogs", "MicrosoftGraphActivityLogs"]
 SIGNIN = ["SigninLogs", "AuditLogs"]
 VERIFIED_SP = {"replyUrls": [], "verifiedPublisher": {"verifiedPublisherId": "x"}}
 ACTIONS = walk_actions(WF["actions"], {})
@@ -28,7 +28,7 @@ def signals(result, key):
 class FailedGraphLookup(unittest.TestCase):
     def test_missing_service_principal_is_an_error_not_a_clean_result(self):
         r = score_alert("oauth_consent", BENIGN_APP,
-                        {"cross_tenant_prevalence": {"MsspTenantsWithApp": 1}}, EVERYTHING, graph_sp=None)
+                        {"org_prevalence": {"OrgConsentingUsers": 1}}, EVERYTHING, graph_sp=None)
         self.assertNotEqual(r["score"]["verdict"], "likely_benign")
         self.assertTrue(any("error" in s and "graph" in s["missing"] for s in r["skipped"]))
 
@@ -52,7 +52,7 @@ class FailedEnrichment(unittest.TestCase):
         self.assertLess(bad["score"]["confidence"], ok["score"]["confidence"])
 
     def test_oauth(self):
-        self.check("oauth_consent", BENIGN_APP, "graph_activity", ["graph_mail_harvest", "graph_bulk_send"],
+        self.check("oauth_consent", BENIGN_APP, "graph_activity", ["mail_harvest", "bulk_send"],
                    tables=EVERYTHING, graph_sp=VERIFIED_SP)
 
     def test_spray(self):
@@ -66,17 +66,18 @@ class FailedEnrichment(unittest.TestCase):
         self.check("impossible_travel", alert, "post_login_persistence", ["mfa_registered_after"], tables=SIGNIN)
 
     def test_positive_evidence_from_the_other_source_still_counts(self):
-        # widely_used_verified reads two queries: one failing doesn't erase what the other found.
-        r = score_alert("oauth_consent", BENIGN_APP, {"cross_tenant_prevalence": {"MsspTenantsWithApp": 5}},
-                        EVERYTHING, graph_sp=VERIFIED_SP, skipped=[failed("tenant_prevalence")])
-        self.assertIn("widely_used_verified", signals(r, "fired"))
+        # mail_harvest reads two queries (Graph activity, mailbox audit): one failing doesn't
+        # erase what the other found.
+        r = score_alert("oauth_consent", BENIGN_APP, {"mailbox_activity": {"MailItemsAccessed": 180}},
+                        EVERYTHING, graph_sp=VERIFIED_SP, skipped=[failed("graph_activity")])
+        self.assertIn("mail_harvest", signals(r, "fired"))
 
     def test_empty_error_text_is_still_a_failure(self):
-        r = score_alert("oauth_consent", BENIGN_APP, {"cross_tenant_prevalence": {"MsspTenantsWithApp": 5}},
+        r = score_alert("oauth_consent", BENIGN_APP, {"org_prevalence": {"OrgConsentingUsers": 5}},
                         EVERYTHING, graph_sp=VERIFIED_SP,
                         skipped=[{"enrichment": "graph_activity", "missing": [], "error": ""}])
         self.assertNotEqual(r["score"]["verdict"], "likely_benign")
-        self.assertIn("graph_mail_harvest", signals(r, "unavailable"))
+        self.assertIn("mail_harvest", signals(r, "unavailable"))
 
     def test_declared_queries_exist(self):
         for det in REGISTRY:
@@ -112,7 +113,7 @@ class FailedEnrichment(unittest.TestCase):
 class GroupedIncident(unittest.TestCase):
     BODY = {"detection": "oauth_consent", "alert": BENIGN_APP, "probeTables": EVERYTHING,
             "graphSp": VERIFIED_SP, "allowAutoContain": True,
-            "kqlResults": {"cross_tenant_prevalence": {"MsspTenantsWithApp": 5}}}
+            "kqlResults": {"org_prevalence": {"OrgConsentingUsers": 5}}}
 
     def test_untriaged_alerts_cap_the_verdict_and_are_shown(self):
         self.assertEqual(handle_score(self.BODY)["score"]["verdict"], "likely_benign")

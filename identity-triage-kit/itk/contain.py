@@ -9,8 +9,9 @@
   4. Revoke the consenting users' sign-in sessions. This invalidates refresh tokens, including
      the one the app holds for that user. Access tokens already issued live until expiry
      (~60-90 min), so record that window in the incident.
-  Tenant-wide (AllPrincipals) grants are removed, but sessions for *every* user are NOT
-  revoked automatically. That's flagged for a human.
+  Org-wide (AllPrincipals) grants are removed, but sessions for *every* user are NOT
+  revoked automatically. That's flagged for a human, and so is an app with application
+  permissions: it needed no user, so session revocation doesn't bound what it read.
 """
 from __future__ import annotations
 
@@ -69,6 +70,10 @@ def contain_oauth(graph, sp_id: str, consenting_user_ids: list[str], context: di
     steps += [(f"revoke sessions for user {u}", lambda u=u: graph.revoke_sessions(u)) for u in sorted(users)]
     if any(g["consentType"] == "AllPrincipals" for g in grants):
         rep.needs_human.append("Admin (tenant-wide) consent: decide whether to revoke sessions for all users.")
+    if roles:
+        rep.needs_human.append("Application permissions: the app needed no user, so revoking sessions doesn't "
+                               "scope the damage. Search MailItemsAccessed / Graph activity for this AppId "
+                               "across all mailboxes, and find who granted the role (the initiator may be compromised).")
 
     for desc, fn in steps:
         rep.planned.append(desc)

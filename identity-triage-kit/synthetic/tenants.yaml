@@ -1,30 +1,35 @@
-# Two fictional tenants with deliberately different licensing and ingestion. Every tenant
-# ingests at least SigninLogs + AuditLogs; richer tenants add Graph activity, SP sign-ins and P2 risk.
-# Detections and playbooks must cope with both.
-tenants:
-  - key: tenant_a
-    tenant_id: 00000000-0000-4000-8000-00000000000a
-    display: "Tenant A (fictional; E5-style, full identity logging)"
-    domain: tenant-a.example
-    home: AKL
-    corp_ip: 203.0.113.10
-    home_ip_prefix: "203.0.113."
-    home_ip_range: [100, 149]
-    asn: 64510
-    users: 60
-    risk_data: true          # Entra ID P2: RiskLevelDuringSignIn is populated
-    tables: [SigninLogs, AuditLogs, AADServicePrincipalSignInLogs, MicrosoftGraphActivityLogs]
+# One fictional organisation: the internal SOC's own tenant. Two offices, one Entra tenant,
+# one Sentinel workspace.
+#
+# Ingestion is split into what every Microsoft 365 business tenant can send to Sentinel
+# (baseline) and what needs extra licences or extra diagnostic settings (optional). The lab
+# ingests both. The generator also writes a "baseline" profile of the SAME week with the
+# optional sources removed, so the kit can show what triage still knows if they're switched off.
+# A single organisation still hits this: P2 is licensed for some users, Graph activity logs get
+# turned off to save ingestion cost, a new table arrives mid-year.
+tenant:
+  key: harbourline
+  tenant_id: 00000000-0000-4000-8000-0000000000a1
+  display: "Harbourline Group (fictional)"
+  domain: harbourline.example
+  sites:
+    - code: AKL                      # head office: users u001-u060
+      users: [1, 60]
+      corp_ip: 203.0.113.10
+      home_ip_prefix: "203.0.113."
+      home_ip_range: [100, 149]
+      asn: 64510
+    - code: SYD                      # Sydney office: users u061-u100
+      users: [61, 100]
+      corp_ip: 192.0.2.10
+      home_ip_prefix: "192.0.2."
+      home_ip_range: [100, 199]
+      asn: 64520
+  baseline_tables: [SigninLogs, AuditLogs, OfficeActivity]
+  optional_tables: [AADServicePrincipalSignInLogs, MicrosoftGraphActivityLogs]
+  risk_data: true                    # optional: Entra ID P2, so RiskLevelDuringSignIn is populated
 
-  - key: tenant_b
-    tenant_id: 00000000-0000-4000-8000-00000000000b
-    display: "Tenant B (fictional; Business Premium-style, P1)"
-    domain: tenant-b.example
-    home: SYD
-    corp_ip: 192.0.2.10
-    home_ip_prefix: "192.0.2."
-    home_ip_range: [100, 199]
-    asn: 64520
-    users: 40
-    risk_data: false         # no P2: risk fields come back "hidden"
-    tables: [SigninLogs, AuditLogs]
-
+# Ingestion profiles written by the generator (one Kusto database each).
+profiles:
+  harbourline: full                  # the org as configured: baseline + optional + P2
+  harbourline_baseline: baseline     # what-if: baseline tables only, no P2 (risk fields "hidden")

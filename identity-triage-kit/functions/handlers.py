@@ -3,13 +3,13 @@ unit-tested offline. function_app.py is only the HTTP binding.
 
 POST /api/plan
   {"detection": "oauth_consent", "customDetails": {...from the Sentinel alert...},
-   "probeTables": ["AuditLogs", ...], "workspaceIds": ["<mssp-visible workspace ids>"]}
-  -> {"alert": {...normalised...}, "queries": [{"name","scope","kql"}], "skipped": [...]}
+   "probeTables": ["AuditLogs", ...]}
+  -> {"alert": {...normalised...}, "queries": [{"name","returns","kql","kqlPacked"}], "skipped": [...]}
 
 POST /api/score
   {"detection", "alert" (from /plan), "kqlResults": {"<name>": {row}}, "probeTables",
    "riskPopulated", "graphSp", "graphGrants", "graphAppRoles", "skipped", "allowAutoContain",
-   "tenantDisplay", "incident", "alertCount"}
+   "orgDisplay", "incident", "alertCount"}
   -> {"score", "card", "cardJson", "recommendations", "skipped", "available", "canContain", "containPlan"}
 """
 from __future__ import annotations
@@ -77,8 +77,7 @@ def _need(body: dict, *keys):
 def handle_plan(body: dict) -> dict:
     _need(body, "detection", "customDetails", "probeTables")
     alert = normalize_alert(body["detection"], body["customDetails"])
-    refs = [f'workspace("{w}")' for w in body.get("workspaceIds", [])]
-    p = plan(body["detection"], alert, body["probeTables"], refs)
+    p = plan(body["detection"], alert, body["probeTables"])
     return {"alert": alert, **p}
 
 
@@ -110,7 +109,7 @@ def handle_score(body: dict) -> dict:
                         "error": "not triaged"})
     r = score_alert(body["detection"], body["alert"], body["kqlResults"], body["probeTables"],
                     bool(body.get("riskPopulated")), body.get("graphSp"), skipped,
-                    bool(body.get("allowAutoContain")), body.get("tenantDisplay", ""), body.get("incident", ""))
+                    bool(body.get("allowAutoContain")), body.get("orgDisplay", ""), body.get("incident", ""))
     r.pop("facts", None)
     d = DETECTIONS[body["detection"]]
     r["triageTableHtml"] = table_html(d["table"], r["table"] or []) if d.get("table") else ""

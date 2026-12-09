@@ -2,17 +2,19 @@
 # `IdentityProtection` isn't a table: it's a capability that only exists when SigninLogs risk
 # fields are populated (Entra ID P2). itk.runner.capabilities() detects it from the data.
 signals:
-  impossible_speed:    {weight: 20, requires: [SigninLogs], why: "Consecutive sign-ins imply > 900 km/h"}
+  impossible_speed:    {weight: 20, requires: [SigninLogs], why: "Consecutive sign-ins imply > 900 km/h (> 500 km/h from a hosting ASN or legacy-auth client)"}
   session_replay:      {weight: 40, requires: [SigninLogs], why: "Same SessionId from two locations: token/cookie replay (AiTM)"}
   hosting_asn:         {weight: 20, requires: [SigninLogs], why: "Sign-in from a hosting provider ASN"}
   unmanaged_device:    {weight: 10, requires: [SigninLogs], why: "No device ID: unmanaged / unknown device"}
   legacy_auth:         {weight: 20, requires: [SigninLogs], why: "Legacy-auth client: no MFA possible"}
   new_country:         {weight: 10, requires: [SigninLogs], queries: [user_history], why: "Country never seen for this user in 30 days"}
   mfa_registered_after: {weight: 25, requires: [AuditLogs], queries: [post_login_persistence], why: "MFA method registered within 4h of the sign-in"}
+  inbox_rule_after:    {weight: 20, requires: [OfficeActivity], queries: [mailbox_rules_after], why: "Inbox or forwarding rule created within 4h of the sign-in"}
   risky_signin:        {weight: 10, requires: [IdentityProtection], why: "Entra ID Protection rated the sign-in medium/high"}
 
 thresholds:
-  impossible_kmh: 900   # keep in step with MaxKmh in the tuned rule
+  impossible_kmh: 900        # keep in step with MaxKmh in the tuned rule
+  risky_leg_kmh: 500         # keep in step with RiskyLegKmh
 
 # session_replay (40) reaches the review bar on its own: a slow replay must never read as benign.
 verdicts:
@@ -26,6 +28,7 @@ auto_contain: {min_risk: 101, min_confidence: 1.1}
 recommendations:
   session_replay: "Revoke sessions for {UserPrincipalName}. A password reset alone does NOT kill a stolen session"
   mfa_registered_after: "Remove the newly registered MFA method, then reset the password"
+  inbox_rule_after: "Remove the inbox rule(s) {UserPrincipalName} gained after the sign-in, and check what it hid or forwarded"
   hosting_asn: "Block {IPAddress} / ASN {AutonomousSystemNumber} via Conditional Access"
   legacy_auth: "Block legacy authentication; reset the password for {UserPrincipalName}"
 
@@ -33,4 +36,4 @@ recommendations:
 recommendations_by_verdict:
   contain_recommended: "Revoke sessions and reset the password for {UserPrincipalName} now; confirm with the user afterwards"
   review: "Contact {UserPrincipalName} out-of-band (phone / Teams to a known number) to confirm whether they're travelling"
-  review_low_visibility: "Contact {UserPrincipalName} out-of-band; note that the tenant's logging limits what we could check"
+  review_low_visibility: "Contact {UserPrincipalName} out-of-band; note that the workspace's logging limits what we could check"

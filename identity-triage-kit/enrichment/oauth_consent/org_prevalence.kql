@@ -1,0 +1,15 @@
+// How many users in the org consented to this app, and when it first showed up here.
+//   - Unverified app, new to the org, consented by 2+ users within hours -> consent-phishing campaign.
+//   - Verified app consented by many users over time                      -> probably business as usual.
+// Note: the service principal's createdDateTime is set at first consent, so it isn't a real
+// "app age". First consent seen in the org's own audit log is the best proxy we have.
+// requires: AuditLogs
+// params: p_AppId:string
+AuditLogs
+| where TimeGenerated > ago(90d)
+| where OperationName == "Consent to application"
+| mv-apply d = AdditionalDetails on (
+    summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+| where tostring(Details.AppId) == p_AppId
+| summarize OrgConsentingUsers = dcount(tostring(InitiatedBy.user.userPrincipalName)),
+            FirstSeenInOrg = min(TimeGenerated), OrgConsents = count()

@@ -2,7 +2,7 @@
 
   detections/*/tuned.yaml           -> infra/generated/analytic_rules.json  (Bicep loadJsonContent)
   synthetic/generate.py ASN_TYPES   -> watchlists/network_classification.csv
-  (placeholder)                     -> watchlists/approved_apps.csv
+  synthetic/generate.py APPS        -> watchlists/approved_apps.csv  (the lab's one approved app)
   docs/attack-mapping.md table      -> docs/attack-navigator-layer.json     (ATT&CK Navigator)
 
 Run after editing any rule:  python tools/build_sentinel.py
@@ -20,7 +20,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from synthetic.generate import ASN_TYPES  # noqa: E402
+from synthetic.generate import APPS, ASN_TYPES  # noqa: E402
 
 GEN = ROOT / "infra" / "generated"
 
@@ -75,8 +75,12 @@ def build_network_csv() -> str:
     return "ASN,NetworkType\n" + "".join(f"{a},{t}\n" for a, t in sorted(ASN_TYPES.items()))
 
 
-APPROVED_APPS_CSV = ("AppId,AppName,ApprovedBy\n"
-                     "00000000-0000-0000-0000-000000000000,placeholder (replace per customer),n/a\n")
+def build_approved_csv() -> str:
+    """ApprovedApps: an app is excluded from the tuned OAuth rule only for the scopes listed here
+    (space-separated). Replace the row with the org's own sign-offs before deploying."""
+    a = APPS["expensesnap"]
+    return ("AppId,AppName,ApprovedScopes,ApprovedBy\n"
+            f"{a['appId']},{a['name']},{a['scopes']},change-ticket (fictional)\n")
 
 
 def build_navigator() -> dict:
@@ -118,7 +122,7 @@ def outputs() -> dict[Path, str]:
     return {
         GEN / "analytic_rules.json": json.dumps(build_rules(), indent=2) + "\n",
         ROOT / "watchlists" / "network_classification.csv": build_network_csv(),
-        ROOT / "watchlists" / "approved_apps.csv": APPROVED_APPS_CSV,
+        ROOT / "watchlists" / "approved_apps.csv": build_approved_csv(),
         ROOT / "docs" / "attack-navigator-layer.json": json.dumps(build_navigator(), indent=2) + "\n",
         **build_kql_copies(),
     }

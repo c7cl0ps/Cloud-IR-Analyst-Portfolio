@@ -70,6 +70,30 @@ class Playbook(unittest.TestCase):
         contain = self.ALL["If_can_contain"]["actions"]
         self.assertEqual(contain["Run_contain_plan"]["runAfter"], {"Evidence_snapshot": ["Succeeded"]})
 
+    def test_graph_uses_managed_identities_reads_and_writes_apart(self):
+        # Single org: no app registration, certificate or Key Vault. Reads use the playbook's own
+        # system-assigned identity; only the containment calls use the write identity.
+        graph = {n: x for n, x in self.ALL.items() if "graph.microsoft.com" in json.dumps(x.get("inputs", {}))}
+        self.assertEqual(set(graph), {"Get_service_principal", "Get_grants", "Get_app_roles", "Graph_call"})
+        for name, x in graph.items():
+            auth = x["inputs"]["authentication"]
+            self.assertEqual(auth["type"], "ManagedServiceIdentity", name)
+            if name == "Graph_call":
+                self.assertEqual(auth["identity"], "@parameters('containIdentityId')")
+            else:
+                self.assertNotIn("identity", auth, name)
+
+    def test_no_multi_tenant_plumbing(self):
+        for word in ("TenantConfig", "Get_tenant_config", "outputs('Cfg')", "keyVaultName", "vault.azure.net",
+                     "msspWorkspaceId", "workspaceIds", "pfx"):
+            self.assertNotIn(word, self.TEXT, word)
+
+    def test_recommend_only_fallback_is_a_parameter(self):
+        cond = json.dumps(self.ALL["If_can_contain"]["expression"])
+        self.assertIn("parameters('containmentEnabled')", cond)
+        self.assertEqual(WF["parameters"]["containmentEnabled"]["type"], "Bool")
+        self.assertIn("Comment_recommend_only", self.ALL["If_can_contain"]["else"]["actions"])
+
 
 if __name__ == "__main__":
     unittest.main()

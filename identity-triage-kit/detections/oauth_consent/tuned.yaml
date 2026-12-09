@@ -1,18 +1,26 @@
-# Tuned rule. Three changes from the naive version, each fixing a real failure mode:
-#  1. Alert only on consents that matter: high-risk delegated scopes (mailbox, files, directory
-#     write) or admin consent. Low-scope consents to everyday apps were most of the noise.
-#  2. Exclude apps on the tenant's ApprovedApps watchlist, so signed-off apps stop re-alerting.
-#  3. Read the consent's scopes and admin flag by name from modifiedProperties, not by array
-#     position, so a schema reorder can't silently break the rule.
+# Tuned rule. Each change from the naive version fixes a real failure mode:
+#  1. Alert only on grants that matter: high-risk scopes (mailbox, files, directory write) or
+#     admin consent. Low-scope consents to everyday apps were most of the noise.
+#  2. Exclude apps on the org's ApprovedApps watchlist, but ONLY for the scopes that were
+#     approved. An approved app that comes back asking for more (scope creep, or a compromised
+#     publisher) alerts again.
+#  3. Also watch application permissions granted directly ("Add app role assignment to service
+#     principal"). That path writes no consent event at all, needs no user, and reaches every
+#     mailbox: the naive rule can't see it.
+#  4. Read scopes and the admin flag by name from modifiedProperties, not by array position, and
+#     compare scope names case-insensitively, so a schema reorder or "mail.read" can't slip past.
 # Single source of truth: Sentinel deploys this query and itk.runner replays it locally,
 # overriding only the `let lookback` line.
+# Known limit: an admin consent that includes application permissions writes BOTH events, so it
+# raises two alerts. They share the AppId, so incident grouping folds them into one incident.
 id: 7c0f3e5a-1d2b-4c8e-9f10-000000000002
-name: "[ITK] OAuth consent with high-risk scopes or admin consent"
+name: "[ITK] OAuth: high-risk consent or application permission"
 description: |
-  Successful consent that grants high-risk delegated scopes (mail, files, directory write) or
-  is an admin consent (tenant-wide blast radius). Apps on the tenant's ApprovedApps watchlist
-  are excluded. Publisher verification, reply URLs and post-consent activity aren't in
-  AuditLogs. The ITK-Triage playbook adds those.
+  A successful consent that grants high-risk delegated scopes (mail, files, directory write) or
+  is an admin consent, or an application permission (app role) with high-risk access granted
+  directly to a service principal. Apps on the ApprovedApps watchlist are excluded only for the
+  scopes that were approved. Publisher verification, reply URLs and post-consent activity
+  aren't in AuditLogs. The ITK-Triage playbook adds those.
 severity: Medium
 status: Available
 kind: Scheduled
@@ -24,41 +32,67 @@ queryPeriod: 1h
 triggerOperator: gt
 triggerThreshold: 0
 tactics: [CredentialAccess, Persistence]
-relevantTechniques: [T1528, T1098]
+relevantTechniques: [T1528, T1098.003]
 query: |
   let lookback = 1h;
-  // Delegated scopes that give mailbox, file or directory-write access. Case matters for
-  // set_intersect(); Graph scope names are emitted in this canonical case.
+  // Scopes / app roles that give mailbox, file or directory-write access, lower-cased: Graph
+  // treats scope names case-insensitively, so the comparison must too.
   let HighRiskScopes = dynamic([
-      "Mail.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite",
-      "Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All", "Sites.ReadWrite.All",
-      "Sites.FullControl.All", "Directory.ReadWrite.All", "User.ReadWrite.All",
-      "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All",
-      "RoleManagement.ReadWrite.Directory", "EWS.AccessAsUser.All", "full_access_as_user",
-      "Contacts.ReadWrite", "Notes.ReadWrite.All", "Chat.Read", "ChannelMessage.Read.All"]);
-  let ApprovedApps = _GetWatchlist('ApprovedApps') | project AppId = tostring(SearchKey);
-  AuditLogs
-  | where TimeGenerated > ago(lookback)
-  | where OperationName == "Consent to application" and Result =~ "success"
-  | extend Target = TargetResources[0]
-  | extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
-  // modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
-  // read properties by name instead of relying on array position.
-  | mv-apply p = Target.modifiedProperties on (
-      summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
-  | mv-apply d = AdditionalDetails on (
-      summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
-  | extend AppId = tostring(Details.AppId),
-           IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
-           Permissions = tostring(Props["ConsentAction.Permissions"])
-  | extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
-  | extend HighRiskScopesGranted = set_intersect(Scopes, HighRiskScopes)
-  | where array_length(HighRiskScopesGranted) > 0 or IsAdminConsent
-  | join kind=leftanti ApprovedApps on AppId
-  | extend UserPrincipalName = tostring(InitiatedBy.user.userPrincipalName),
+      "mail.read", "mail.readwrite", "mail.send", "mail.readbasic.all", "mail.read.shared",
+      "mail.readwrite.shared", "mail.send.shared", "mailboxsettings.readwrite",
+      "files.read.all", "files.readwrite", "files.readwrite.all", "sites.read.all", "sites.readwrite.all",
+      "sites.fullcontrol.all", "directory.readwrite.all", "user.readwrite.all",
+      "application.readwrite.all", "approleassignment.readwrite.all",
+      "rolemanagement.readwrite.directory", "ews.accessasuser.all", "full_access_as_user",
+      "full_access_as_app", "contacts.readwrite", "notes.readwrite.all", "chat.read", "chat.read.all",
+      "channelmessage.read.all"]);
+  let ApprovedApps = _GetWatchlist('ApprovedApps')
+      | project AppId = tostring(SearchKey), Approved = true,
+                ApprovedScopes = split(tolower(tostring(WatchlistItem.ApprovedScopes)), " ");
+  // Path 1: delegated consent (a user, or an admin for everyone) through the consent prompt.
+  let Consents = AuditLogs
+      | where TimeGenerated > ago(lookback)
+      | where OperationName == "Consent to application" and Result =~ "success"
+      | extend Target = TargetResources[0]
+      | extend SpObjectId = tostring(Target.id), AppDisplayName = tostring(Target.displayName)
+      // modifiedProperties is a list of {displayName, newValue}; fold it into one bag so we can
+      // read properties by name instead of relying on array position.
+      | mv-apply p = Target.modifiedProperties on (
+          summarize Props = make_bag(bag_pack(tostring(p.displayName), tostring(p.newValue))))
+      | mv-apply d = AdditionalDetails on (
+          summarize Details = make_bag(bag_pack(tostring(d.key), tostring(d.value))))
+      | extend AppId = tostring(Details.AppId),
+               IsAdminConsent = tostring(Props["ConsentContext.IsAdminConsent"]) contains "True",
+               Permissions = tostring(Props["ConsentAction.Permissions"])
+      | extend Scopes = set_difference(split(strcat_array(extract_all(@"Scope:\s*([^,\]]+)", Permissions), " "), " "), dynamic([""]))
+      | extend GrantType = "delegated";
+  // Path 2: an application permission (app role) granted straight to a service principal, by
+  // an admin in the portal or through the Graph API. Values arrive wrapped in quotes.
+  let AppRoles = AuditLogs
+      | where TimeGenerated > ago(lookback)
+      | where OperationName == "Add app role assignment to service principal" and Result =~ "success"
+      | mv-apply p = TargetResources[0].modifiedProperties on (
+          summarize Props = make_bag(bag_pack(tostring(p.displayName), trim(@'"', tostring(p.newValue)))))
+      | extend AppId = tostring(Props["ServicePrincipal.AppId"]),
+               SpObjectId = tostring(Props["ServicePrincipal.ObjectID"]),
+               AppDisplayName = tostring(Props["ServicePrincipal.DisplayName"]),
+               Scopes = pack_array(tostring(Props["AppRole.Value"])),
+               IsAdminConsent = true, GrantType = "application";
+  union Consents, AppRoles
+  | mv-apply s = Scopes to typeof(string) on (
+      summarize HighRiskScopesGranted = make_set_if(s, tolower(s) in (HighRiskScopes)),
+                HighRiskLower = make_set_if(tolower(s), tolower(s) in (HighRiskScopes)))
+  | lookup kind=leftouter ApprovedApps on AppId
+  | extend ApprovedApp = coalesce(Approved, false)
+  | extend UnapprovedScopes = iff(ApprovedApp, set_difference(HighRiskLower, ApprovedScopes), HighRiskLower)
+  // Approved apps: alert only on high-risk scopes beyond the approval. Others: any high-risk
+  // scope, or any delegated admin consent (tenant-wide blast radius).
+  | where iff(ApprovedApp, array_length(UnapprovedScopes) > 0,
+              array_length(HighRiskScopesGranted) > 0 or (IsAdminConsent and GrantType == "delegated"))
+  | extend UserPrincipalName = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName)),
            InitiatorIp = tostring(InitiatedBy.user.ipAddress)
   | project TimeGenerated, UserPrincipalName, InitiatorIp, AppDisplayName, AppId, SpObjectId,
-            IsAdminConsent, Scopes, HighRiskScopesGranted, CorrelationId
+            GrantType, IsAdminConsent, Scopes, HighRiskScopesGranted, ApprovedApp, UnapprovedScopes, CorrelationId
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -80,11 +114,14 @@ customDetails:
   AppName: AppDisplayName
   AppId: AppId
   SpObjectId: SpObjectId
+  GrantType: GrantType
   IsAdminConsent: IsAdminConsent
   Scopes: Scopes
   HighRiskScopes: HighRiskScopesGranted
+  ApprovedApp: ApprovedApp
+  UnapprovedScopes: UnapprovedScopes
 alertDetailsOverride:
-  alertDisplayNameFormat: "OAuth consent: {{AppDisplayName}} by {{UserPrincipalName}}"
+  alertDisplayNameFormat: "OAuth {{GrantType}} grant: {{AppDisplayName}} by {{UserPrincipalName}}"
 incidentConfiguration:
   createIncident: true
   groupingConfiguration:
@@ -93,4 +130,4 @@ incidentConfiguration:
     lookbackDuration: 1d
     matchingMethod: Selected
     groupByCustomDetails: [AppId]   # one incident per app, so a campaign hitting 5 users is 1 incident
-version: 1.0.0
+version: 1.1.0

@@ -63,8 +63,20 @@ def _verified(f):
     return bool(_sp(f).get("verifiedPublisher", {}).get("verifiedPublisherId"))
 
 
-def _cross(f):
-    return f["kql"].get("cross_tenant_prevalence") or {}
+def _org(f):
+    return f["kql"].get("org_prevalence") or {}
+
+
+def _scopes(f, key="Scopes"):
+    """Scope names, lower-cased: Graph treats them case-insensitively, so must we."""
+    return {str(x).lower() for x in (f["alert"].get(key) or [])}
+
+
+def _mail_count(f, graph_key, office_key):
+    """Mailbox activity by the app, from whichever source we have: Graph activity logs (optional)
+    or the Exchange mailbox audit in OfficeActivity (baseline). Take the larger."""
+    return max(f["kql"].get("graph_activity", {}).get(graph_key) or 0,
+               f["kql"].get("mailbox_activity", {}).get(office_key) or 0)
 
 
 def _reply_url_suspicious(url: str, domains: list[str]) -> bool:
@@ -81,25 +93,25 @@ OAUTH_SIGNALS = {
     "unverified_publisher": lambda f, m: not _verified(f),
     "verified_publisher": lambda f, m: _verified(f),
     "high_risk_scopes": lambda f, m: len(f["alert"].get("HighRiskScopesGranted") or []) > 0,
-    "mail_send_scope": lambda f, m: "Mail.Send" in (f["alert"].get("Scopes") or []),
-    "offline_access_with_risk": lambda f, m: ("offline_access" in (f["alert"].get("Scopes") or [])
+    "mail_send_scope": lambda f, m: "mail.send" in _scopes(f),
+    "offline_access_with_risk": lambda f, m: ("offline_access" in _scopes(f)
                                               and len(f["alert"].get("HighRiskScopesGranted") or []) > 0),
     "admin_consent": lambda f, m: bool(f["alert"].get("IsAdminConsent")),
+    "application_permission": lambda f, m: f["alert"].get("GrantType") == "application",
+    "approved_scope_creep": lambda f, m: len(f["alert"].get("UnapprovedScopes") or []) > 0
+                                         and bool(f["alert"].get("ApprovedApp")),
     "suspicious_reply_url": lambda f, m: any(_reply_url_suspicious(u, m["suspicious_reply_domains"])
                                              for u in _sp(f).get("replyUrls", [])),
-    "new_to_mssp": lambda f, m: (parse_dt(_cross(f).get("MsspFirstSeen")) is not None and
-                                 (parse_dt(f["now"]) - parse_dt(_cross(f)["MsspFirstSeen"])).days
-                                 < m["thresholds"]["new_to_mssp_days"]),
-    "unverified_multi_tenant": lambda f, m: (not _verified(f) and
-                                             (_cross(f).get("MsspTenantsWithApp") or 0) >= m["thresholds"]["multi_tenant_min"]),
-    "widely_used_verified": lambda f, m: _verified(f) and (
-        (_cross(f).get("MsspTenantsWithApp") or 0) >= m["thresholds"]["widely_used_tenants"]
-        or (f["kql"].get("tenant_prevalence", {}).get("TenantConsentingUsers") or 0) >= m["thresholds"]["widely_used_users"]),
+    "new_to_org": lambda f, m: (parse_dt(_org(f).get("FirstSeenInOrg")) is not None and
+                                (parse_dt(f["now"]) - parse_dt(_org(f)["FirstSeenInOrg"])).days
+                                < m["thresholds"]["new_to_org_days"]),
+    "unverified_spreading": lambda f, m: (not _verified(f) and
+                                          (_org(f).get("OrgConsentingUsers") or 0) >= m["thresholds"]["spreading_min_users"]),
+    "widely_used_verified": lambda f, m: (_verified(f) and
+                                          (_org(f).get("OrgConsentingUsers") or 0) >= m["thresholds"]["widely_used_users"]),
     "sp_signed_in": lambda f, m: (f["kql"].get("sp_signins", {}).get("SpSignIns") or 0) > 0,
-    "graph_mail_harvest": lambda f, m: (f["kql"].get("graph_activity", {}).get("MailReads") or 0)
-                                       >= m["thresholds"]["mail_harvest_reads"],
-    "graph_bulk_send": lambda f, m: (f["kql"].get("graph_activity", {}).get("MailSends") or 0)
-                                    >= m["thresholds"]["bulk_send_calls"],
+    "mail_harvest": lambda f, m: _mail_count(f, "MailReads", "MailItemsAccessed") >= m["thresholds"]["mail_harvest_reads"],
+    "bulk_send": lambda f, m: _mail_count(f, "MailSends", "MailSends") >= m["thresholds"]["bulk_send_calls"],
     "consenting_user_risky": lambda f, m: ((f["kql"].get("user_signin_context", {}).get("RiskySignIns") or 0) > 0
                                            or (f["kql"].get("user_signin_context", {}).get("HostingAsnSignIns") or 0) > 0),
 }
@@ -126,13 +138,16 @@ SPRAY_SIGNALS = {
     "candidate_mfa_registered": lambda f, m: (f["kql"].get("candidate_persistence", {}).get("MfaRegistrations") or 0) > 0,
     "targeted_account_follow_on": lambda f, m: any((r.get("SuspiciousSignInsAfter") or 0) > 0 or (r.get("MfaRegisteredAfter") or 0) > 0
                                                    for r in _rows(f, "per_account_triage")),
+    "candidate_inbox_rule": lambda f, m: (f["kql"].get("candidate_mailbox_rules", {}).get("InboxRules") or 0) > 0,
 }
 
 # --- Impossible travel --------------------------------------------------------------------
 
 TRAVEL_SIGNALS = {
     # The rule also returns slower pairs when the session was replayed, so check the speed here.
-    "impossible_speed": lambda f, m: (_a(f, "Kmh") or 0) > m["thresholds"]["impossible_kmh"],
+    "impossible_speed": lambda f, m: (_a(f, "Kmh") or 0) > (
+        m["thresholds"]["risky_leg_kmh"] if _a(f, "NetworkType") == "hosting" or _a(f, "LegacyAuth")
+        else m["thresholds"]["impossible_kmh"]),
     "session_replay": lambda f, m: bool(_a(f, "SessionReplay")),
     "hosting_asn": lambda f, m: _a(f, "NetworkType") == "hosting",
     "unmanaged_device": lambda f, m: bool(_a(f, "UnmanagedDevice")),
@@ -140,6 +155,7 @@ TRAVEL_SIGNALS = {
     "new_country": lambda f, m: (f["kql"].get("user_history", {}).get("PriorSignIns") or 0) > 0
                                 and not f["kql"]["user_history"].get("CountrySeenBefore"),
     "mfa_registered_after": lambda f, m: (f["kql"].get("post_login_persistence", {}).get("MfaRegistrations") or 0) > 0,
+    "inbox_rule_after": lambda f, m: (f["kql"].get("mailbox_rules_after", {}).get("InboxRules") or 0) > 0,
     "risky_signin": lambda f, m: _a(f, "RiskLevelDuringSignIn") in ("medium", "high"),
 }
 
@@ -164,7 +180,7 @@ def recommendations(model_name: str, result: "ScoreResult", alert: dict) -> list
 
 def score(model_name: str, facts: dict, available: set[str], allow_auto_contain: bool = False,
           failed_queries: set[str] = frozenset()) -> ScoreResult:
-    """`available` = data sources we could actually query for this alert (tables + graph/mssp).
+    """`available` = data sources we could actually query for this alert (tables + graph).
     `failed_queries` = enrichments that errored. A signal that reads one (`queries:` in the model)
     is unavailable, unless what DID come back already fires it."""
     model = load_model(model_name)
@@ -176,7 +192,9 @@ def score(model_name: str, facts: dict, available: set[str], allow_auto_contain:
         w = spec["weight"]
         if w > 0:
             pos_total += w
-        missing = [r for r in spec["requires"] if r not in available]
+        missing = [r for r in spec.get("requires", []) if r not in available]
+        if "requires_any" in spec and not any(r in available for r in spec["requires_any"]):
+            missing.append(" or ".join(spec["requires_any"]))
         if missing:
             res.unavailable.append({"signal": sid, "missing": missing, "why": spec["why"]})
             continue

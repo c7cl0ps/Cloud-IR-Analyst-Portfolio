@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 
-from .cards import oauth_card, recommend_card
+from .cards import oauth_card, oauth_title, recommend_card
 from .scoring import parse_dt
 
 
@@ -76,7 +76,7 @@ DETECTIONS: dict[str, dict] = {
         can_contain=True,
         params=lambda a: {"p_AppId": a["AppId"], "p_Upn": a["UserPrincipalName"],
                           "p_ConsentTime": parse_dt(a["TimeGenerated"])},
-        title=lambda a: f"OAuth consent: {a.get('AppDisplayName')}",
+        title=oauth_title,
     ),
     "password_spray": dict(
         rule="detections/password_spray/tuned.yaml",
@@ -91,7 +91,8 @@ DETECTIONS: dict[str, dict] = {
         table="per_account_triage",
         table_recs=spray_table_recs,
         title=lambda a: f"Password spray from {a['SourceKey']}: {a['DistinctUsersFailed']} users",
-        facts=lambda a: [("Source", f"{a['SourceKey']} ({a.get('NetworkType') or 'unknown'}, {a['DistinctIps']} IPs)"),
+        facts=lambda a: [("Source", f"{a['SourceKey']}: {a.get('SourceKind') or 'source'} "
+                                    f"({a.get('NetworkType') or 'unknown'}, {a['DistinctIps']} IPs)"),
                          ("Password accepted", ", ".join(a.get("PasswordAcceptedUsers") or []) or "none"),
                          ("Legacy-auth successes", str(a.get("LegacyAuthSuccesses"))),
                          ("Clients", ", ".join(a.get("ClientApps") or []))],
@@ -117,9 +118,9 @@ CLI_NAMES = {"oauth": "oauth_consent", "spray": "password_spray", "travel": "imp
 
 
 def build_card(detection: str, alert: dict, score: dict, skipped: list[dict], recs: list[str],
-               tenant_display: str, incident: str, sp: dict | None = None,
+               org_display: str, incident: str, sp: dict | None = None,
                table: list[dict] | None = None) -> dict:
     d = DETECTIONS[detection]
     if detection == "oauth_consent":
-        return oauth_card(tenant_display, alert, sp, score, skipped, incident)
-    return recommend_card(d["title"](alert), tenant_display, d["facts"](alert), score, recs, incident, table, skipped)
+        return oauth_card(org_display, alert, sp, score, skipped, incident)
+    return recommend_card(d["title"](alert), org_display, d["facts"](alert), score, recs, incident, table, skipped)

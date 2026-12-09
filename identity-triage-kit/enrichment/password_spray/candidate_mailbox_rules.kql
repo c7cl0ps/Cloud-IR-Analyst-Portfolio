@@ -1,0 +1,12 @@
+// Did any account whose password was accepted create an inbox or forwarding rule after the
+// spray? Forwarding keeps the attacker reading mail after a password reset, so it changes the
+// response (remove the rule, find out what left the org).
+// requires: OfficeActivity
+// params: p_Candidates:dynamic, p_FirstSeen:datetime
+OfficeActivity
+| where TimeGenerated >= p_FirstSeen
+| where Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox")
+| where UserId in~ (p_Candidates)
+| summarize InboxRules = count(),
+            Forwarding = countif(Parameters has_any ("ForwardTo", "RedirectTo", "ForwardingSmtpAddress")),
+            AccountsWithRules = make_set(UserId, 20)

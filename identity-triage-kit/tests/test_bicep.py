@@ -23,6 +23,29 @@ def find_bicep() -> str | None:
 BICEP = find_bicep()
 
 
+class ParametersMatchLocalConfig(unittest.TestCase):
+    """The org's response settings live twice: config/org.yaml (local CLI) and the Bicep
+    parameter defaults (deployed playbook). They must agree. No Bicep CLI needed."""
+
+    def test_defaults_match_config_org_yaml(self):
+        import re
+
+        import yaml
+        cfg = yaml.safe_load((ROOT / "config" / "org.yaml").read_text())
+        bicep = (ROOT / "infra" / "main.bicep").read_text(encoding="utf-8")
+
+        def default(name):
+            return re.search(rf"^param {name} \w+ = (.+)$", bicep, re.M).group(1).strip().strip("'")
+        self.assertEqual(default("containmentEnabled"), str(cfg["containment_enabled"]).lower())
+        self.assertEqual(default("allowAutoContain"), str(cfg["allow_auto_contain"]).lower())
+        self.assertEqual(default("orgDisplay"), cfg["display"])
+
+    def test_no_key_vault_or_tenant_config(self):
+        bicep = (ROOT / "infra" / "main.bicep").read_text(encoding="utf-8")
+        for word in ("Microsoft.KeyVault", "TenantConfig", "msspWorkspaceId", "Lighthouse"):
+            self.assertNotIn(word, bicep, word)
+
+
 @unittest.skipUnless(BICEP, "Bicep CLI not installed")
 class Bicep(unittest.TestCase):
     @classmethod

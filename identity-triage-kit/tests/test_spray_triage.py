@@ -43,7 +43,7 @@ class Offline(unittest.TestCase):
     def test_table_query_packs_into_one_list(self):
         alert = {"PasswordAcceptedUsers": [], "SourceIps": ["198.51.100.23"], "IPAddress": "198.51.100.23",
                  "FirstSeen": "2026-11-28T00:00:00Z", "LastSeen": "2026-11-28T01:00:00Z"}
-        q = next(x for x in plan("password_spray", alert, ["SigninLogs", "AuditLogs"], [])["queries"]
+        q = next(x for x in plan("password_spray", alert, ["SigninLogs", "AuditLogs"])["queries"]
                  if x["name"] == "per_account_triage")
         self.assertEqual(q["returns"], "rows")
         self.assertTrue(q["kqlPacked"].rstrip().endswith("| summarize Row = make_list(pack_all())"))
@@ -57,34 +57,45 @@ K = Kusto()
 class AgainstEmulator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from itk.triage import tenant_config, triage
-        cls.res = {}
-        for cfg in tenant_config():
-            r = triage(K, cfg, "password_spray", [c["TenantKey"] for c in tenant_config()], None, "8d")
-            cls.res[cfg["TenantKey"]] = {row["UserPrincipalName"]: row for row in r[0].facts["kql"]["per_account_triage"]}
+        from itk.triage import org_config, triage
+        cls.res = {t.alert["SourceKey"]: {row["UserPrincipalName"]: row for row in t.facts["kql"]["per_account_triage"]}
+                   for t in triage(K, org_config(), "password_spray", None, "8d")}
 
-    def test_tenant_a_outcomes(self):
-        a = self.res["tenant_a"]
+    @staticmethod
+    def u(n):
+        return f"u{n:03d}@harbourline.example"
+
+    def test_single_ip_spray_outcomes(self):
+        a = self.res["AS64600"]
         self.assertEqual(len(a), 45)
-        self.assertEqual((a["u017@tenant-a.example"]["Priority"], a["u017@tenant-a.example"]["Outcome"]),
-                         (2, "Password valid, MFA held"))
+        self.assertEqual((a[self.u(17)]["Priority"], a[self.u(17)]["Outcome"]), (2, "Password valid, MFA held"))
         for n in (40, 41, 42):
-            self.assertEqual(a[f"u0{n}@tenant-a.example"]["Outcome"], "Locked out")
+            self.assertEqual(a[self.u(n)]["Outcome"], "Locked out")
         # failed the spray, but compromised another way (AiTM): must surface at the top
-        self.assertEqual(a["u008@tenant-a.example"]["Priority"], 1)
+        self.assertEqual(a[self.u(8)]["Priority"], 1)
         self.assertEqual(sum(1 for r in a.values() if r["Priority"] == 4), 40)
 
-    def test_tenant_b_compromise_and_follow_on(self):
-        b = self.res["tenant_b"]
-        u15 = b["u015@tenant-b.example"]
-        self.assertEqual((u15["Priority"], u15["Outcome"]), (1, "Signed in (compromised)"))
-        self.assertTrue(u15["LegacyAuth"])
-        self.assertEqual(u15["MfaRegisteredAfter"], 1)
-        self.assertIn("198.51.100.150 (SG)", u15["SuspiciousSignInsDetail"])
+    def test_imap_spray_compromise_and_follow_on(self):
+        b = self.res["AS64601"]
+        u75 = b[self.u(75)]
+        self.assertEqual((u75["Priority"], u75["Outcome"]), (1, "Signed in (compromised)"))
+        self.assertTrue(u75["LegacyAuth"])
+        self.assertEqual(u75["MfaRegisteredAfter"], 1)
+        self.assertIn("198.51.100.150 (SG)", u75["SuspiciousSignInsDetail"])
+
+    def test_residential_spray_table(self):
+        r = next(v for k, v in self.res.items() if k.startswith("UA:"))
+        self.assertEqual(len(r), 14)
+        self.assertEqual((r[self.u(88)]["Priority"], r[self.u(88)]["Outcome"]), (2, "Password valid, MFA held"))
+        self.assertEqual(sum(1 for x in r.values() if x["Priority"] == 4), 13)
 
     def test_normal_new_ip_is_not_flagged(self):
-        # u005 signs in from a new mobile-carrier IP in their home country after the spray: normal.
-        self.assertEqual(self.res["tenant_b"]["u005@tenant-b.example"]["Priority"], 4)
+        # u065 signs in from a new mobile-carrier IP in their home country after the spray: normal.
+        self.assertEqual(self.res["AS64601"][self.u(65)]["Priority"], 4)
+
+    def test_81_targeted_accounts_become_8_that_need_a_human(self):
+        rows = [r for t in self.res.values() for r in t.values()]
+        self.assertEqual((len(rows), sum(1 for r in rows if r["Priority"] < 4)), (81, 8))
 
 
 if __name__ == "__main__":

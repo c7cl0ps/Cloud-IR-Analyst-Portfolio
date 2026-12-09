@@ -1,0 +1,15 @@
+// What did the app do in mailboxes since consent? Same question as graph_activity.kql, answered
+// from the Exchange mailbox audit (OfficeActivity), which comes with the free Microsoft 365
+// connector. So an org that doesn't ingest MicrosoftGraphActivityLogs can still see mail
+// harvesting (MailItemsAccessed) and internal phishing (Send) by the app.
+// MailItemsAccessed needs mailbox auditing (on by default; Purview Audit Standard logs it for
+// E3 and up), so treat a zero here on a low licence tier with care.
+// requires: OfficeActivity
+// params: p_AppId:string, p_ConsentTime:datetime
+OfficeActivity
+| where TimeGenerated >= p_ConsentTime
+| where ClientAppId == p_AppId
+| summarize MailItemsAccessed = countif(Operation == "MailItemsAccessed"),
+            MailSends = countif(Operation in ("Send", "SendAs", "SendOnBehalf")),
+            MailboxesTouched = dcount(MailboxOwnerUPN),
+            MailboxIps = make_set(ClientIP, 10)

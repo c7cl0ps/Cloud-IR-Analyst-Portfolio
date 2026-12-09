@@ -1,9 +1,10 @@
-// [ITK] Password spray: distinct users per source / ASN cluster
+// [ITK] Password spray: distinct users per source, ASN or user-agent cluster
 // GENERATED from tuned.yaml by tools/build_sentinel.py. Edit the YAML, not this file.
-// Runs every 1h over the last 1d in Sentinel.
-// MITRE: T1110.003, T1078.004
+// Runs every 1h over the last 14d in Sentinel.
+// MITRE: T1110.003, T1078.004, T1090.002
 
 let lookback = 1d;
+let history = 14d;    // how far back "this IP has been used by a managed device" looks
 let MinUsers = 10;
 let FailureCodes = dynamic(["50126", "50053", "50055", "50056"]);
 let PasswordOkCodes = dynamic(["0", "50074", "50076", "50079", "50072"]);
@@ -11,13 +12,23 @@ let LegacyClients = dynamic(["IMAP4", "POP3", "Authenticated SMTP", "Exchange Ac
                              "Exchange Web Services", "Other clients", "MAPI Over HTTP"]);
 let Nets = _GetWatchlist('NetworkClassification')
     | project Asn = toint(SearchKey), NetworkType = tostring(WatchlistItem.NetworkType);
+// IPs the org's own compliant devices have signed in from: offices, homes, the VPN.
+let KnownGoodIps = SigninLogs
+    | where TimeGenerated > ago(history)
+    | where ResultType == "0" and tobool(DeviceDetail.isCompliant) == true
+    | distinct IPAddress
+    | extend KnownGood = true;
 SigninLogs
 | where TimeGenerated > ago(lookback)
 | lookup kind=leftouter Nets on $left.AutonomousSystemNumber == $right.Asn
+| lookup kind=leftouter KnownGoodIps on IPAddress
 | extend OnTrustedNetwork = tostring(NetworkLocationDetails) has "namedNetwork"
 // A sign-in from the trusted network on a compliant, managed device is the real user.
 | extend TrustedUser = OnTrustedNetwork and tobool(DeviceDetail.isCompliant) == true
-| extend SourceKey = iff(NetworkType == "hosting", strcat("AS", AutonomousSystemNumber), IPAddress)
+| extend SourceKey = case(
+      NetworkType == "hosting", strcat("AS", AutonomousSystemNumber),
+      isnull(KnownGood) and not(OnTrustedNetwork) and isnotempty(UserAgent), strcat("UA:", hash_sha256(UserAgent)),
+      IPAddress)
 | summarize
     FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
     DistinctUsersFailed = dcountif(UserPrincipalName, ResultType in (FailureCodes)),
@@ -34,7 +45,9 @@ SigninLogs
 | where DistinctUsersFailed >= MinUsers
 | extend SuccessRatio = round(todouble(Successes) / (Successes + Failures), 2)
 | where not(OnTrustedNetwork == 1 and SuccessRatio > 0.5)
+| extend SourceKind = case(SourceKey startswith "AS", "hosting ASN", SourceKey startswith "UA:", "user-agent cluster", "single IP"),
+         SourceKey = iff(SourceKey startswith "UA:", strcat("UA:", substring(SourceKey, 3, 12)), SourceKey)
 | extend IPAddress = tostring(SourceIps[0])
-| project FirstSeen, LastSeen, SourceKey, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
+| project FirstSeen, LastSeen, SourceKey, SourceKind, IPAddress, SourceIps, DistinctIps, AutonomousSystemNumber,
           NetworkType, DistinctUsersFailed, Failures, Lockouts, SuccessRatio, PasswordAcceptedUsers,
           LegacyAuthSuccesses, UserAgents, ClientApps

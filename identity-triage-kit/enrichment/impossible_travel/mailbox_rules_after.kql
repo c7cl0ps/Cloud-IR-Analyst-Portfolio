@@ -1,0 +1,14 @@
+// Did the account get an inbox rule in the 4h after the suspicious sign-in? Attackers who take
+// over a mailbox hide replies (delete / move to an obscure folder) or forward mail out, so
+// they keep reading it after a password reset. One rule on its own is normal user behaviour;
+// a rule straight after an AiTM sign-in, from the attacker's IP, is not.
+// requires: OfficeActivity
+// params: p_Upn:string, p_Time:datetime, p_Ip:string
+OfficeActivity
+| where TimeGenerated between (p_Time .. (p_Time + 4h))
+| where Operation in ("New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "Set-Mailbox")
+| where UserId =~ p_Upn
+| summarize InboxRules = count(),
+            FromSameIp = countif(ClientIP == p_Ip),
+            Forwarding = countif(Parameters has_any ("ForwardTo", "RedirectTo", "ForwardingSmtpAddress")),
+            Hiding = countif(Parameters has_any ("DeleteMessage", "MoveToFolder", "MarkAsRead"))

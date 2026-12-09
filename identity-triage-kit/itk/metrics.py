@@ -14,7 +14,7 @@ import json
 from . import ROOT
 from .kusto import Kusto
 from .runner import Rule, capabilities, run_rule
-from .triage import tenant_config
+from .triage import org_config
 
 DETECTIONS = {
     "oauth_consent": ("detections/oauth_consent/naive.yaml", "detections/oauth_consent/tuned.yaml"),
@@ -58,25 +58,26 @@ def evaluate(alerts: list[dict], scenarios: list[dict]) -> dict:
             "missed": sorted(s["id"] for s in mal if s["id"] not in tp_ids)}
 
 
-def run(k: Kusto) -> list[dict]:
+def run(k: Kusto, db: str | None = None) -> list[dict]:
+    """One row per detection, naive vs tuned, over the org's workspace. The rules only need the
+    baseline tables, so the baseline profile gives the same alerts (tests check that)."""
     truth = json.loads((ROOT / "synthetic" / "output" / "ground_truth.json").read_text())["scenarios"]
+    db = db or org_config()["workspace"]
+    caps = capabilities(k, db)
     rows = []
     for det, (naive_p, tuned_p) in DETECTIONS.items():
         naive, tuned = Rule.load(naive_p), Rule.load(tuned_p)
-        for cfg in tenant_config():
-            db = cfg["TenantKey"]
-            caps = capabilities(k, db)
-            sc = [s for s in truth if s["detection"] == det and s["tenant"] == db]
-            row = {"detection": det, "tenant": db}
-            for label, rule in (("naive", naive), ("tuned", tuned)):
-                alerts = run_rule(k, db, rule, caps)
-                row[label] = evaluate(alerts, sc) if alerts is not None else None
-            rows.append(row)
+        sc = [s for s in truth if s["detection"] == det]
+        row = {"detection": det, "db": db}
+        for label, rule in (("naive", naive), ("tuned", tuned)):
+            alerts = run_rule(k, db, rule, caps)
+            row[label] = evaluate(alerts, sc) if alerts is not None else None
+        rows.append(row)
     return rows
 
 
 def render(rows: list[dict], markdown: bool) -> str:
-    head = ["Detection", "Tenant", "Naive alerts (FP)", "Tuned alerts (FP)", "Attacks caught (naive)",
+    head = ["Detection", "Naive alerts (FP)", "Tuned alerts (FP)", "Attacks caught (naive)",
             "Attacks caught (tuned)", "Est. analyst min: naive -> tuned+playbook"]
     out = []
     if markdown:
@@ -84,13 +85,17 @@ def render(rows: list[dict], markdown: bool) -> str:
     for r in rows:
         n, t = r["naive"], r["tuned"]
         if n is None:
-            cells = [r["detection"], r["tenant"], "n/a: required table not ingested", "", "", "", ""]
+            cells = [r["detection"], "n/a: required table not ingested", "", "", "", ""]
         else:
             m = MINUTES_PER_ALERT[r["detection"]]
-            cells = [r["detection"], r["tenant"], f"{n['alerts']} ({n['fp_alerts']})", f"{t['alerts']} ({t['fp_alerts']})",
+            cells = [r["detection"], f"{n['alerts']} ({n['fp_alerts']})", f"{t['alerts']} ({t['fp_alerts']})",
                      f"{n['attacks_caught']}/{n['attacks']}", f"{t['attacks_caught']}/{t['attacks']}",
                      f"{n['alerts'] * m['manual']} -> {t['alerts'] * m['with_playbook']}"]
         out.append("| " + " | ".join(cells) + " |" if markdown else "  ".join(f"{c:<22}" for c in cells))
+    missed = [(r["detection"], m) for r in rows if r["naive"] for m in r["naive"]["missed"]]
+    if missed:
+        out.append(("\n" if markdown else "") + "Missed by the naive rules: "
+                   + ", ".join(f"{m} ({d})" for d, m in missed))
     if markdown:
         out.append("\n*Minutes are assumptions (see `MINUTES_PER_ALERT` in `itk/metrics.py`), not measurements.*")
     return "\n".join(out)
