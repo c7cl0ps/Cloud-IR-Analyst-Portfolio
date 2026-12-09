@@ -22,12 +22,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from itk.api import plan  # noqa: E402
+from itk.cards import blind_spots  # noqa: E402
 from itk.detections import DETECTIONS  # noqa: E402
 from itk.graph_mock import MockGraph  # noqa: E402
 from itk.kusto import Kusto  # noqa: E402
 from itk.metrics import _matches, run as metrics_run  # noqa: E402
-from itk.runner import Rule, capabilities, load_enrichments, local_refs, run_rule  # noqa: E402
-from itk.triage import tenant_config, triage  # noqa: E402
+from itk.runner import Rule, capabilities, load_enrichments, run_rule  # noqa: E402
+from itk.triage import org_config, profile_db, triage  # noqa: E402
 
 TEMPLATE = ROOT / "tools" / "showcase_template.html"
 OUT = ROOT / "index.html"
@@ -38,9 +39,9 @@ TITLES = {"oauth_consent": "OAuth consent", "password_spray": "Password spray", 
 # Columns worth showing per rule (the rest stay in the repo).
 COLUMNS = {
     ("oauth_consent", "naive"): ["TimeGenerated", "UserPrincipalName", "AppDisplayName"],
-    ("oauth_consent", "tuned"): ["TimeGenerated", "UserPrincipalName", "AppDisplayName", "IsAdminConsent", "HighRiskScopesGranted"],
+    ("oauth_consent", "tuned"): ["TimeGenerated", "UserPrincipalName", "AppDisplayName", "GrantType", "IsAdminConsent", "HighRiskScopesGranted", "UnapprovedScopes"],
     ("password_spray", "naive"): ["TimeGenerated", "IPAddress", "Failures", "Users"],
-    ("password_spray", "tuned"): ["SourceKey", "NetworkType", "DistinctUsersFailed", "DistinctIps", "PasswordAcceptedUsers", "LegacyAuthSuccesses"],
+    ("password_spray", "tuned"): ["SourceKey", "SourceKind", "DistinctUsersFailed", "DistinctIps", "PasswordAcceptedUsers", "LegacyAuthSuccesses"],
     ("impossible_travel", "naive"): ["TimeGenerated", "UserPrincipalName", "IPAddress", "Km", "Kmh"],
     ("impossible_travel", "tuned"): ["TimeGenerated", "UserPrincipalName", "PrevCountry", "Country", "NetworkType", "Kmh", "SessionReplay"],
 }
@@ -70,19 +71,30 @@ def label_rows(rows, scenarios):
     return out
 
 
+def alert_key(t) -> tuple:
+    """Same alert on both ingestion profiles (rows can come back in any order)."""
+    a = t.alert
+    return t.title, a.get("UserPrincipalName") or a.get("SourceKey"), str(a.get("TimeGenerated") or a.get("FirstSeen"))
+
+
+PROFILE_TEXT = {
+    "full": ("As configured", "Baseline plus the optional sources: what the organisation ingests today."),
+    "baseline": ("Baseline only (what-if)", "The same week with the optional sources switched off: what any "
+                 "Microsoft 365 organisation can send to Sentinel without extra licences or ingestion."),
+}
+
+
 def main():
     k = Kusto()
     if not k.ping():
         sys.exit("Kusto emulator not running: docker compose -f kusto/docker-compose.yml up -d && python -m itk.load")
     truth = json.loads((ROOT / "synthetic" / "output" / "ground_truth.json").read_text())["scenarios"]
-    cfgs = tenant_config()
-    all_dbs = [c["TenantKey"] for c in cfgs]
-    caps = {c["TenantKey"]: capabilities(k, c["TenantKey"]) for c in cfgs}
-
-    tenants = [{"key": c["TenantKey"], "display": c["DisplayName"],
-                "tables": sorted(caps[c["TenantKey"]] - {"IdentityProtection"}),
-                "p2": "IdentityProtection" in caps[c["TenantKey"]],
-                "containment": c["ContainmentAppConsented"]} for c in cfgs]
+    cfg = org_config()
+    db, base_db = profile_db(cfg, "full"), profile_db(cfg, "baseline")
+    caps = {x: capabilities(k, x) for x in (db, base_db)}
+    profiles = [{"key": kind, "title": PROFILE_TEXT[kind][0], "note": PROFILE_TEXT[kind][1],
+                 "tables": sorted(caps[x] - {"IdentityProtection"}), "p2": "IdentityProtection" in caps[x]}
+                for kind, x in (("full", db), ("baseline", base_db))]
 
     detections = []
     for det, d in DETECTIONS.items():
@@ -90,40 +102,40 @@ def main():
         naive_path = tuned_path.with_name("naive.yaml")
         naive, tuned = Rule.load(naive_path), Rule.load(tuned_path)
         tuned_doc = yaml.safe_load(tuned_path.read_text(encoding="utf-8"))
-        runs = []
-        for c in cfgs:
-            db = c["TenantKey"]
-            sc = [s for s in truth if s["detection"] == det and s["tenant"] == db]
-            entry = {"tenant": db, "display": c["DisplayName"]}
-            for label, rule in (("naive", naive), ("tuned", tuned)):
-                rows = run_rule(k, db, rule, caps[db], LOOKBACK)
-                if rows is None:
-                    entry[label] = None
-                    entry["missing"] = [t for t in rule.required_tables if t not in caps[db]]
-                else:
-                    cols = COLUMNS[(det, label)]
-                    entry[label] = [{"cells": {col: x["row"].get(col) for col in cols}, "label": x["label"], "note": x["note"]}
-                                    for x in label_rows(rows, sc)]
-            runs.append(entry)
+        sc = [s for s in truth if s["detection"] == det]
+        entry = {"display": cfg["display"]}
+        for label, rule in (("naive", naive), ("tuned", tuned)):
+            rows = run_rule(k, db, rule, caps[db], LOOKBACK)
+            if rows is None:
+                entry[label] = None
+                entry["missing"] = [t for t in rule.required_tables if t not in caps[db]]
+            else:
+                cols = COLUMNS[(det, label)]
+                entry[label] = [{"cells": {col: x["row"].get(col) for col in cols}, "label": x["label"], "note": x["note"]}
+                                for x in label_rows(rows, sc)]
 
+        def run_triage(x):
+            graph = MockGraph(cfg["workspace"]) if d["uses_graph"] else None
+            res = triage(k, cfg, det, graph, LOOKBACK, x)
+            return [] if isinstance(res, str) else res
+
+        baseline = {alert_key(t): t for t in run_triage(base_db)}
         alerts = []
-        for c in cfgs:
-            graph = MockGraph(c["TenantKey"]) if d["uses_graph"] else None
-            res = triage(k, c, det, all_dbs, graph, LOOKBACK)
-            if isinstance(res, str):
-                continue
-            tables = caps[c["TenantKey"]] - {"IdentityProtection"}
-            for t in res:
-                p = plan(det, t.alert, tables, local_refs(all_dbs))
-                hit = next((s for s in truth if s["detection"] == det and s["tenant"] == t.tenant and _matches(t.alert, s)), None)
-                alerts.append({
-                    "incident": t.incident, "tenant": c["DisplayName"], "title": t.title,
-                    "truth": hit["label"] if hit else "noise", "truthNote": hit["note"] if hit else "",
-                    "score": t.score, "recs": t.recs, "skipped": t.skipped,
-                    "card": json.loads(Path(t.card_path).read_text()),
-                    "enrichments": [{"name": q["name"], "scope": q["scope"], "kql": q["kql"],
-                                     "result": t.facts["kql"].get(q["name"])} for q in p["queries"]],
-                })
+        for t in run_triage(db):
+            p = plan(det, t.alert, caps[db] - {"IdentityProtection"})
+            hit = next((s for s in sc if _matches(t.alert, s)), None)
+            b = baseline.get(alert_key(t))
+            alerts.append({
+                "incident": t.incident, "title": t.title,
+                "subject": t.alert.get("UserPrincipalName") or t.alert.get("SourceKind") or "",
+                "truth": hit["label"] if hit else "noise", "truthNote": hit["note"] if hit else "",
+                "score": t.score, "recs": t.recs, "skipped": t.skipped,
+                "baseline": ({"risk": b.score["risk"], "confidence": b.score["confidence"], "verdict": b.score["verdict"],
+                              "blind": [x for x in blind_spots(b.score, b.skipped) if x != "none"]} if b else None),
+                "card": json.loads(Path(t.card_path).read_text()),
+                "enrichments": [{"name": q["name"], "requires": next(e.requires for e in load_enrichments(det) if e.name == q["name"]),
+                                 "kql": q["kql"], "result": t.facts["kql"].get(q["name"])} for q in p["queries"]],
+            })
 
         detections.append({
             "key": det, "title": TITLES[det],
@@ -134,15 +146,16 @@ def main():
             "frequency": tuned_doc["queryFrequency"], "period": tuned_doc["queryPeriod"],
             "techniques": tuned_doc.get("relevantTechniques", []),
             "canContain": d["can_contain"],
-            "enrichmentFiles": [{"name": e.name, "requires": e.requires, "scope": e.scope} for e in load_enrichments(det)],
-            "runs": runs, "alerts": alerts,
+            "enrichmentFiles": [{"name": e.name, "requires": e.requires} for e in load_enrichments(det)],
+            "runs": [entry], "alerts": alerts,
         })
 
     data = {
         "generated": datetime.now(timezone.utc).strftime("%d %b %Y %H:%M UTC"),
         "lookback": LOOKBACK,
-        "metrics": metrics_run(k),
-        "tenants": tenants,
+        "org": cfg["display"],
+        "metrics": metrics_run(k, db),
+        "profiles": profiles,
         "detections": detections,
     }
     blob = json.dumps(data, default=str).replace("</", "<\\/")   # safe inside <script>
